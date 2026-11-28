@@ -426,8 +426,12 @@ export const AutomaticAttendanceEngine = {
         }
       }
 
-      if (currentState === 'PENDING_FINAL_EXIT' || currentState === 'PENDING_EXIT_CONFIRMATION' || currentState === 'PENDING_AUTO_CHECKOUT' || currentState === 'CHECKOUT_NOT_DETECTED' || currentState === 'RETURNING_TO_OFFICE') {
-        if (distance <= 23) {
+      if (currentState === 'PENDING_FINAL_EXIT' || currentState === 'PENDING_EXIT_CONFIRMATION' || currentState === 'PENDING_AUTO_CHECKOUT' || currentState === 'CHECKOUT_NOT_DETECTED' || currentState === 'RETURNING_TO_OFFICE' || currentState === 'EXIT_PROMPT_RESOLVED_OUTSIDE') {
+        // A return may only clear the resolved-outside latch when the GPS uncertainty
+        // circle is wholly inside the authoritative 25m boundary. Distance alone can
+        // drift below 23m while the employee is still outside.
+        const hasConfidentInsideFix = Number.isFinite(accuracy) && accuracy >= 0 && distance + accuracy <= OFFICE_LOCATION.radius;
+        if (hasConfidentInsideFix) {
           let currentCount = 0;
           try {
             const countKey = `consecutive_return_${employeeId}_${dateStr}`;
@@ -458,23 +462,10 @@ export const AutomaticAttendanceEngine = {
               console.log(`[AttendanceEngine] Return candidate detected at ${Math.round(distance)}m (count: ${newCount}/3). Preserving exit candidate.`);
             }
           } catch (e) {
-            console.log('[AUTO_EXIT_RETURNED]', {
-              employeeId,
-              date: dateStr,
-              distance: Math.round(distance),
-              timestamp: timestamp.toISOString(),
-              source: 'FOREGROUND_GPS'
-            });
-            logAttendanceEvent('RETURN_DETECTED', employeeId, `[AUTO_EXIT_RETURNED] Returned to office geofence (${Math.round(distance)}m). Cancelling pending exit.`);
-            return this.transitionState(
-              employeeId,
-              employeeName,
-              { latitude, longitude },
-              townCity,
-              'GEOFENCE_RETURN',
-              'AUTO_GEOFENCE',
-              timestamp
-            );
+            // If the consecutive-reading counter cannot be persisted, do not
+            // downgrade to a single-reading return decision. Keep the exit resolved
+            // until a later, independently confirmed inside fix is available.
+            console.warn('[AttendanceEngine] Return confirmation counter unavailable; refusing single-fix return.', e);
           }
         } else {
           try {
