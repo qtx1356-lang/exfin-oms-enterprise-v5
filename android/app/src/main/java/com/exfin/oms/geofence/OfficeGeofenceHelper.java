@@ -1474,6 +1474,32 @@ public class OfficeGeofenceHelper {
 
         JSONObject activeSession = getActiveSession(context);
         String sessionState = activeSession != null ? activeSession.optString("sessionState", "") : "";
+
+        // A native EXIT may arrive late from Android after the employee has already
+        // resolved the previous exit (Save/Stay Active). Only an ACTIVE session that
+        // is still marked INSIDE may create a new exit. This makes the transition
+        // idempotent after checkout finalization and prevents stale OS callbacks from
+        // manufacturing a second EXIT event. A verified return re-arms this by
+        // restoring sessionState=ACTIVE and KEY_LAST_KNOWN_STATE=INSIDE.
+        if (activeSession == null) {
+            Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_NO_ACTIVE_SESSION");
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+        if (!"ACTIVE".equalsIgnoreCase(sessionState)) {
+            Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_SESSION_NOT_ACTIVE state=" + sessionState);
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+
+        SharedPreferences statePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String lastKnownStateForExit = statePrefs.getString(KEY_LAST_KNOWN_STATE, "UNKNOWN");
+        if (!"INSIDE".equalsIgnoreCase(lastKnownStateForExit)) {
+            Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_NOT_A_NEW_INSIDE_TO_OUTSIDE_TRANSITION state=" + lastKnownStateForExit);
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+
         if ("PENDING_EXIT_CONFIRMATION".equalsIgnoreCase(sessionState) || "PENDING_AUTO_CHECKOUT".equalsIgnoreCase(sessionState)) {
             Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_ALREADY_PENDING");
             Log.i(TAG, "[NATIVE ATTENDANCE] EXIT EVENT IGNORED - EXIT CONFIRMATION ALREADY PENDING");
