@@ -6,7 +6,7 @@ import { useLocationContext } from '../../context/LocationContext';
 import { getTodayAttendanceRecord, saveAttendanceRecord, getStoredAttendanceRecords } from '../../services/attendance/attendanceStorage';
 import { getFormattedDateStr } from '../../services/attendance/smartAttendanceEngine';
 import { AutomaticAttendanceEngine } from '../../services/attendance/automaticAttendanceEngine';
-import { getNativeAttendanceState, clearNativeActiveSession } from '../../services/attendance/nativeGeofenceBridge';
+import { getNativeAttendanceState, clearNativeActiveSession, cancelPendingNativeExit } from '../../services/attendance/nativeGeofenceBridge';
 import { AttendanceRecord, AttendanceHistoryEvent } from '../../types/attendance';
 import { isServerAttendanceAuthoritative, parseAttendanceTimeToMinutes, isAttendanceTimeInFuture, getKolkataTimeAndDate } from '../../utils/attendanceUtils';
 import { getUnresolvedPastAttendanceRecords, getAuthoritativeExitForCheckout } from '../../utils/forensicAuditUtils';
@@ -143,6 +143,24 @@ export const CheckoutConfirmationModal: React.FC = () => {
 
   const evaluateAndOpenRecord = useCallback((record: AttendanceRecord, isPast: boolean): boolean => {
     if (!record || !record.date) return false;
+
+    // A user action resolves this specific exit cycle. The forensic EXIT event stays
+    // in history, but it must not reopen the confirmation from a stale event payload.
+    // A verified GEOFENCE_RETURN clears these flags and permits the next exit cycle.
+    const actedExitAction = record.lastActedExitEventId
+      ? record.handledExitEvents?.[record.lastActedExitEventId]?.action
+      : undefined;
+    if (
+      !isPast &&
+      (
+        record.exitPromptResolvedOutside === true ||
+        record.returningToOffice === true ||
+        actedExitAction === 'STAY_ACTIVE'
+      )
+    ) {
+      setActiveRecord((curr) => (curr && (curr.id === record.id || curr.date === record.date) ? null : curr));
+      return false;
+    }
 
     // A real saved checkout time is terminal even if an older/stale record failed
     // to persist its finalized flags. Do not reopen a historical confirmation merely
@@ -356,6 +374,23 @@ export const CheckoutConfirmationModal: React.FC = () => {
         // If employee is already checked in and inside, native IPC must never revert state to pending exit
         const primaryEmp = candidateIds[0] || nativeState.employeeId || '';
         const curLocalToday = primaryEmp ? getTodayAttendanceRecord(primaryEmp, todayStr) : null;
+
+        // Local employee action is authoritative over a delayed native IPC snapshot.
+        // Do not recreate/reopen a prompt for an exit already resolved as Stay Active.
+        const locallyResolvedExitAction = curLocalToday?.lastActedExitEventId
+          ? curLocalToday.handledExitEvents?.[curLocalToday.lastActedExitEventId]?.action
+          : undefined;
+        if (
+          curLocalToday &&
+          (
+            curLocalToday.exitPromptResolvedOutside === true ||
+            curLocalToday.returningToOffice === true ||
+            locallyResolvedExitAction === 'STAY_ACTIVE'
+          )
+        ) {
+          return;
+        }
+
         if (
           curLocalToday &&
           curLocalToday.currentState === 'CHECKED_IN' &&
@@ -651,14 +686,20 @@ export const CheckoutConfirmationModal: React.FC = () => {
     try {
       const todayStr = getFormattedDateStr();
       const empId = activeRecord.employeeId || employeeId || 'emp';
+      const recordKey = activeRecord.id || `${activeRecord.employeeId}_${activeRecord.date}`;
+      // Close immediately in this UI session as well as persisting the resolved
+      // exit-cycle marker for refreshes and delayed native/event callbacks.
+      setDismissedRecordIds(prev => new Set(prev).add(recordKey));
       AutomaticAttendanceEngine.setReturningToOffice(empId, todayStr, activeRecord.pendingCheckoutEventId || undefined);
 
+      // Wait for native pending-exit cleanup so an already queued native snapshot
+      // cannot race the user's Stay Active choice and reopen the same prompt.
+      await cancelPendingNativeExit();
+
       setFeedback('Active session preserved.');
-      setTimeout(() => {
-        setIsProcessing(false);
-        setFeedback(null);
-        setActiveRecord(null);
-      }, 500);
+      setIsProcessing(false);
+      setFeedback(null);
+      setActiveRecord(null);
     } catch (err: any) {
       setIsProcessing(false);
       setManualError(err?.message || 'Failed to update session');

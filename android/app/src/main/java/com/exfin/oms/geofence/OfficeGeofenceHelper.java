@@ -2034,6 +2034,59 @@ public class OfficeGeofenceHelper {
         }
     }
 
+    /**
+     * Removes already-queued UI delivery of an EXIT candidate after the employee
+     * has explicitly resolved that exit. The forensic/server sync queue is
+     * intentionally untouched so the original exit remains in attendance history.
+     */
+    private static void removeResolvedExitFromUnconsumedEvents(Context context, JSONObject session) {
+        if (context == null || session == null) return;
+        try {
+            String employeeId = session.optString("employeeId", "");
+            String sessionDate = session.optString("date", "");
+            if (employeeId.trim().isEmpty() || sessionDate.trim().isEmpty()) return;
+
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            JSONArray queued = new JSONArray(prefs.getString(KEY_EVENTS, "[]"));
+            JSONArray remaining = new JSONArray();
+            int removed = 0;
+
+            for (int i = 0; i < queued.length(); i++) {
+                JSONObject event = queued.optJSONObject(i);
+                if (event == null) continue;
+
+                String eventEmployeeId = event.optString("employeeId", "");
+                String eventDate = event.optString("date", "");
+                String eventType = event.optString("eventType", "");
+                String transition = event.optString("transition", "");
+                boolean isExitCandidate = event.optBoolean("isExitCandidate", false)
+                        || "EXIT".equalsIgnoreCase(transition)
+                        || "CHECK_OUT".equalsIgnoreCase(eventType);
+
+                boolean belongsToResolvedSession = employeeId.equals(eventEmployeeId)
+                        && sessionDate.equals(eventDate);
+
+                if (isExitCandidate && belongsToResolvedSession) {
+                    removed++;
+                    continue;
+                }
+                remaining.put(event);
+            }
+
+            if (removed > 0) {
+                // KEY_EVENTS is only the unconsumed WebView delivery queue.
+                // Do not touch KEY_SYNC_QUEUE: server/forensic history must survive.
+                prefs.edit().putString(KEY_EVENTS, remaining.toString()).apply();
+                Log.i(TAG, "[EXIT_EVENT_RESOLVED] Removed " + removed
+                        + " stale EXIT event(s) from UI delivery queue for "
+                        + employeeId + " on " + sessionDate
+                        + "; server sync history preserved.");
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to clear resolved EXIT event from UI delivery queue: " + e.getMessage(), e);
+        }
+    }
+
     public static synchronized void clearActiveSession(Context context) {
         if (context == null) return;
         try {
@@ -2043,6 +2096,7 @@ public class OfficeGeofenceHelper {
             String sessionStr = prefs.getString(KEY_ACTIVE_SESSION, null);
             if (sessionStr != null) {
                 JSONObject session = new JSONObject(sessionStr);
+                removeResolvedExitFromUnconsumedEvents(context, session);
                 session.put("sessionState", "FINALIZED");
                 session.put("checkoutStatus", "FINALIZED");
                 editor.putString(KEY_ACTIVE_SESSION, session.toString());
@@ -2161,6 +2215,7 @@ public class OfficeGeofenceHelper {
             if (sessionStr == null) return;
 
             JSONObject session = new JSONObject(sessionStr);
+            removeResolvedExitFromUnconsumedEvents(context, session);
             session.put("sessionState", STATE_EXIT_PROMPT_RESOLVED_OUTSIDE);
             session.put("exitPromptResolvedOutside", true);
             session.put("pendingCheckoutConfirmation", false);
