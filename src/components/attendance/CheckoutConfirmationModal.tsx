@@ -375,6 +375,25 @@ export const CheckoutConfirmationModal: React.FC = () => {
         const primaryEmp = candidateIds[0] || nativeState.employeeId || '';
         const curLocalToday = primaryEmp ? getTodayAttendanceRecord(primaryEmp, todayStr) : null;
 
+        // A completed local checkout is terminal. Ignore any delayed native EXIT
+        // snapshot even if Android still reports a stale pending-exit session.
+        const localCheckoutTime = (curLocalToday?.checkOutTime || '').trim();
+        const hasFinalizedLocalCheckout =
+          !!localCheckoutTime &&
+          !['--:--', 'UNRESOLVED', 'Pending', 'N/A', 'null'].includes(localCheckoutTime) &&
+          (
+            curLocalToday?.checkoutFinalized === true ||
+            curLocalToday?.checkoutConfirmed === true ||
+            curLocalToday?.checkoutStatus === 'FINALIZED' ||
+            curLocalToday?.checkoutStatus === 'COMPLETED' ||
+            curLocalToday?.currentState === 'FINALIZED_CHECKOUT' ||
+            curLocalToday?.currentState === 'CHECKED_OUT'
+          );
+        if (hasFinalizedLocalCheckout) {
+          setActiveRecord(null);
+          return;
+        }
+
         // Local employee action is authoritative over a delayed native IPC snapshot.
         // Do not recreate/reopen a prompt for an exit already resolved as Stay Active.
         const locallyResolvedExitAction = curLocalToday?.lastActedExitEventId
@@ -591,39 +610,50 @@ export const CheckoutConfirmationModal: React.FC = () => {
       activeRecord.syncStatus = 'Pending';
       activeRecord.updatedAt = nowIso;
 
-      if (confirmedAutoCapturedTime) {
-        // Automatically captured native exit time confirmed in the popup:
-        // finalize normally; no admin verification is required.
-        activeRecord.checkoutStatus = 'FINALIZED';
-        activeRecord.checkoutFinalized = true;
-        activeRecord.attendanceStatus = 'RESOLVED';
-        activeRecord.status = 'completed';
-        activeRecord.currentState = 'FINALIZED_CHECKOUT';
-        activeRecord.checkOutMode = 'AUTO_SYSTEM';
-        activeRecord.checkoutType = 'AUTO_CHECKOUT';
-        activeRecord.checkoutSource = 'CONFIRMED_NATIVE_EXIT';
-        activeRecord.resolutionSource = 'AUTO_GEOFENCE';
-        activeRecord.verificationStatus = 'VERIFIED';
-        activeRecord.employeeProvidedCheckoutTime = undefined;
-        activeRecord.employeeProposedCheckoutTime = undefined;
-      } else {
-        // A time changed/entered by the employee is a proposal and requires
-        // admin review because it no longer matches the captured exit event.
-        activeRecord.checkoutStatus = 'UNRESOLVED';
-        activeRecord.checkoutFinalized = false;
-        activeRecord.attendanceStatus = 'UNRESOLVED';
-        activeRecord.status = 'UNRESOLVED';
-        activeRecord.currentState = 'UNRESOLVED';
-        activeRecord.checkOutMode = 'MANUAL';
-        activeRecord.checkoutType = 'MANUAL_CONFIRMED';
-        activeRecord.checkoutSource = 'EMPLOYEE_REPORTED';
-        activeRecord.resolutionSource = 'EMPLOYEE_PROPOSED';
-        activeRecord.verificationStatus = 'PENDING';
-        activeRecord.employeeProvidedCheckoutTime = confirmedTimeStr;
-        activeRecord.employeeProposedCheckoutTime = confirmedTimeStr;
-        activeRecord.resolutionReason = 'Employee changed the automatically suggested exit time; admin verification is required.';
-      }
+      // Pressing Save is an explicit employee checkout confirmation, whether the
+      // employee accepts the captured exit time or edits it. Do not leave a saved
+      // checkout in UNRESOLVED state, otherwise the same unpaired EXIT can reopen
+      // this modal and the admin panel may continue to show no final checkout.
+      const actedExitEventId =
+        activeRecord.pendingCheckoutEventId ||
+        activeRecord.lastActedExitEventId ||
+        [...(activeRecord.eventHistory || [])].reverse().find((evt) =>
+          String(evt?.eventType || '').toUpperCase().includes('EXIT') &&
+          !String(evt?.eventType || '').toUpperCase().includes('CHECK_OUT') &&
+          !!evt?.eventId
+        )?.eventId ||
+        eventId;
+
+      activeRecord.checkoutStatus = 'FINALIZED';
+      activeRecord.checkoutFinalized = true;
+      activeRecord.attendanceStatus = 'RESOLVED';
+      activeRecord.status = 'completed';
+      activeRecord.currentState = 'FINALIZED_CHECKOUT';
+      activeRecord.checkoutConfirmed = true;
+      activeRecord.checkOutMode = confirmedAutoCapturedTime ? 'AUTO_SYSTEM' : 'MANUAL';
+      activeRecord.checkoutType = confirmedAutoCapturedTime ? 'AUTO_CHECKOUT' : 'MANUAL_CONFIRMED';
+      activeRecord.checkoutSource = confirmedAutoCapturedTime ? 'CONFIRMED_NATIVE_EXIT' : 'EMPLOYEE_CONFIRMED_EXIT';
+      activeRecord.checkoutFinalizationSource = confirmedAutoCapturedTime ? 'CONFIRMED_NATIVE_EXIT' : 'EMPLOYEE_CONFIRMED_EXIT';
+      activeRecord.resolutionSource = 'EMPLOYEE_CONFIRMED';
+      activeRecord.verificationStatus = 'VERIFIED';
+      // Do not populate admin resolver fields for an employee-confirmed checkout.
+      // Those fields are reserved for actual admin corrections in the sync layer.
+      activeRecord.manualCheckoutTime = confirmedAutoCapturedTime ? undefined : confirmedTimeStr;
+      activeRecord.employeeProvidedCheckoutTime = undefined;
+      activeRecord.employeeProposedCheckoutTime = undefined;
+      activeRecord.resolutionReason = undefined;
+      activeRecord.lastActedExitEventId = actedExitEventId;
+      activeRecord.handledExitEvents = {
+        ...(activeRecord.handledExitEvents || {}),
+        [actedExitEventId]: { action: 'CONFIRM_CHECKOUT', timestamp: nowIso }
+      };
+      activeRecord.processedEvents = Array.from(new Set([
+        ...(activeRecord.processedEvents || []),
+        actedExitEventId,
+        eventId
+      ]));
       activeRecord.pendingCheckoutEventId = null;
+      activeRecord.pendingCheckoutConfirmation = false;
       activeRecord.returningToOffice = false;
       activeRecord.exitPromptResolvedOutside = false;
       activeRecord.confirmationCompletedAt = nowIso;
@@ -658,11 +688,23 @@ export const CheckoutConfirmationModal: React.FC = () => {
         }
       }
 
+      let syncFeedback = 'Sync pending; the app will retry automatically.';
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        syncPendingAttendanceRecords().catch(() => {});
+        try {
+          const syncResult = await syncPendingAttendanceRecords();
+          const latestLocalRecord = getTodayAttendanceRecord(empId, activeRecord.date);
+          if (latestLocalRecord?.syncStatus === 'Synced' || syncResult.syncedCount > 0) {
+            syncFeedback = 'Synced to the admin attendance record.';
+          } else if (syncResult.errorsCount > 0) {
+            syncFeedback = 'Saved on this phone; admin sync failed and will retry automatically.';
+          }
+        } catch (syncError) {
+          console.error('[CheckoutConfirmationModal] Checkout saved locally but sync failed:', syncError);
+          syncFeedback = 'Saved on this phone; admin sync is pending and will retry automatically.';
+        }
       }
 
-      setFeedback(`✓ Checkout confirmed at ${confirmedTimeStr}`);
+      setFeedback(`✓ Checkout confirmed at ${confirmedTimeStr}. ${syncFeedback}`);
 
       setTimeout(() => {
         setIsProcessing(false);
@@ -670,7 +712,7 @@ export const CheckoutConfirmationModal: React.FC = () => {
         setActiveRecord(null);
         // Automatically check if another unresolved previous day exists
         checkPendingConfirmation(null, false);
-      }, 600);
+      }, 1200);
     } catch (err: any) {
       console.error('Failed to confirm checkout:', err);
       setIsProcessing(false);
