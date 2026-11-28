@@ -636,8 +636,8 @@ export const CheckoutConfirmationModal: React.FC = () => {
       activeRecord.checkoutFinalizationSource = confirmedAutoCapturedTime ? 'CONFIRMED_NATIVE_EXIT' : 'EMPLOYEE_CONFIRMED_EXIT';
       activeRecord.resolutionSource = 'EMPLOYEE_CONFIRMED';
       activeRecord.verificationStatus = 'VERIFIED';
-      activeRecord.checkoutResolvedBy = empId;
-      activeRecord.checkoutResolvedAt = nowIso;
+      // Do not populate admin resolver fields for an employee-confirmed checkout.
+      // Those fields are reserved for actual admin corrections in the sync layer.
       activeRecord.manualCheckoutTime = confirmedAutoCapturedTime ? undefined : confirmedTimeStr;
       activeRecord.employeeProvidedCheckoutTime = undefined;
       activeRecord.employeeProposedCheckoutTime = undefined;
@@ -688,11 +688,23 @@ export const CheckoutConfirmationModal: React.FC = () => {
         }
       }
 
+      let syncFeedback = 'Sync pending; the app will retry automatically.';
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        syncPendingAttendanceRecords().catch(() => {});
+        try {
+          const syncResult = await syncPendingAttendanceRecords();
+          const latestLocalRecord = getTodayAttendanceRecord(empId, activeRecord.date);
+          if (latestLocalRecord?.syncStatus === 'Synced' || syncResult.syncedCount > 0) {
+            syncFeedback = 'Synced to the admin attendance record.';
+          } else if (syncResult.errorsCount > 0) {
+            syncFeedback = 'Saved on this phone; admin sync failed and will retry automatically.';
+          }
+        } catch (syncError) {
+          console.error('[CheckoutConfirmationModal] Checkout saved locally but sync failed:', syncError);
+          syncFeedback = 'Saved on this phone; admin sync is pending and will retry automatically.';
+        }
       }
 
-      setFeedback(`✓ Checkout confirmed at ${confirmedTimeStr}`);
+      setFeedback(`✓ Checkout confirmed at ${confirmedTimeStr}. ${syncFeedback}`);
 
       setTimeout(() => {
         setIsProcessing(false);
@@ -700,7 +712,7 @@ export const CheckoutConfirmationModal: React.FC = () => {
         setActiveRecord(null);
         // Automatically check if another unresolved previous day exists
         checkPendingConfirmation(null, false);
-      }, 600);
+      }, 1200);
     } catch (err: any) {
       console.error('Failed to confirm checkout:', err);
       setIsProcessing(false);
