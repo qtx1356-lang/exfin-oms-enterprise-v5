@@ -1237,6 +1237,24 @@ public class OfficeGeofenceHelper {
             return;
         }
 
+        // The hardware-geofence fallback is a separate entry point from
+        // processExitTransition(). Apply the same transition preconditions here:
+        // only a genuinely new ACTIVE + INSIDE -> OUTSIDE transition may create
+        // a confirmation. Delayed EXIT callbacks after Save/Stay Active must not
+        // manufacture a new candidate from a resolved/finalized session.
+        String candidateSessionState = activeSession.optString("sessionState", "");
+        String candidateLastKnownState = prefs.getString(KEY_LAST_KNOWN_STATE, "UNKNOWN");
+        if (!"ACTIVE".equalsIgnoreCase(candidateSessionState)) {
+            Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_CANDIDATE_SESSION_NOT_ACTIVE state=" + candidateSessionState);
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+        if (!"INSIDE".equalsIgnoreCase(candidateLastKnownState)) {
+            Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_CANDIDATE_NOT_INSIDE state=" + candidateLastKnownState);
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+
         String sessionDate = activeSession.optString("date", "");
         if (!todayDateStr.equals(sessionDate)) {
             Log.i(TAG, "[GEOFENCE EXIT DEBUG] Evaluation result: SUPPRESS_DATE_MISMATCH");
