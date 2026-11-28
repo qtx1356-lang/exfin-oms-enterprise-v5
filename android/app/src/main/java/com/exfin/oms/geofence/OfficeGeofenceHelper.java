@@ -1659,6 +1659,20 @@ public class OfficeGeofenceHelper {
         }
         double distance = calculateDistance(lat, lng, OFFICE_LAT, OFFICE_LNG);
 
+        // Never clear EXIT_PROMPT_RESOLVED_OUTSIDE from a weak or stale GPS fix.
+        // The complete uncertainty circle must fit inside the authoritative 25m radius;
+        // this prevents GPS drift from fabricating a return while the employee remains outside.
+        long locationAgeMs = System.currentTimeMillis() - eventTimestamp;
+        if (!location.hasAccuracy() || Float.isNaN(accuracy) || Float.isInfinite(accuracy) ||
+                accuracy < 0f || accuracy > MAX_USABLE_ACCURACY_METERS ||
+                distance + accuracy > AUTHORITATIVE_RADIUS_METERS ||
+                locationAgeMs < -1000L || locationAgeMs > MAX_ATTENDANCE_LOCATION_AGE_MS) {
+            Log.i(TAG, "[NATIVE_RETURN_REJECTED] GPS fix cannot confidently prove return inside 25m: distance=" +
+                    String.format(Locale.US, "%.1f", distance) + "m accuracy=" + accuracy + "m age=" + locationAgeMs + "ms");
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+
         saveLastLocationDiagnostic(context, lat, lng, accuracy, eventTimestamp, distance);
 
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
