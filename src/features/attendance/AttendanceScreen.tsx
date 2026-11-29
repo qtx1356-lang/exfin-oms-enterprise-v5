@@ -314,11 +314,18 @@ export const AttendanceScreen: React.FC = () => {
   };
 
   const todayStr = getFormattedDateStr();
+  const isTodayCheckoutFinalized = Boolean(todayRecord && (
+    todayRecord.checkoutFinalized === true ||
+    todayRecord.checkoutStatus === 'FINALIZED' ||
+    todayRecord.checkoutStatus === 'COMPLETED' ||
+    todayRecord.currentState === 'FINALIZED_CHECKOUT' ||
+    todayRecord.currentState === 'CHECKED_OUT'
+  ));
   const recordedExitTimeForCheckout = useMemo(() => {
-    if (!todayRecord || todayRecord.checkOutTime) return null;
+    if (!todayRecord || isTodayCheckoutFinalized) return null;
     const analysis = getAuthoritativeExitForCheckout(todayRecord, todayRecord.eventHistory || []);
     return analysis.isUnpairedExit ? analysis.authoritativeExitTime : null;
-  }, [todayRecord]);
+  }, [todayRecord, isTodayCheckoutFinalized]);
 
   // Find unresolved records from past days (strictly before today)
   const unresolvedPastRecords = useMemo(() => {
@@ -1336,7 +1343,7 @@ export const AttendanceScreen: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {!todayRecord.checkoutFinalized && todayRecord.checkoutSource !== 'EMPLOYEE_REPORTED' ? (
+                  {!isTodayCheckoutFinalized && todayRecord.checkoutSource !== 'EMPLOYEE_REPORTED' ? (
                     <div className="space-y-2">
                       <Button
                         onClick={handleManualCheckOut}
@@ -1351,7 +1358,7 @@ export const AttendanceScreen: React.FC = () => {
                         </div>
                       )}
                     </div>
-                  ) : todayRecord.checkoutSource === 'EMPLOYEE_REPORTED' && !todayRecord.checkoutFinalized ? (
+                  ) : todayRecord.checkoutSource === 'EMPLOYEE_REPORTED' && !isTodayCheckoutFinalized ? (
                     <div className="w-full py-4 px-4 rounded-2xl bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center gap-2 text-xs font-black tracking-widest">
                       <Clock className="w-4 h-4" />
                       <span>CHECKOUT TIME SUBMITTED · PENDING ADMIN REVIEW</span>
