@@ -868,7 +868,7 @@ export const AutomaticAttendanceEngine = {
           console.log(`[GEOFENCE EXIT DEBUG] Distance from office: ${Math.round(distance)}m`);
           console.log(`[GEOFENCE EXIT DEBUG] Current attendance state: ${record.currentState}`);
           console.log('[GEOFENCE EXIT DEBUG] Exit prompt resolved outside: false');
-          console.log('[GEOFENCE EXIT DEBUG] Evaluation result: SHOW_POPUP');
+          console.log('[GEOFENCE EXIT DEBUG] Exit timestamp recorded; awaiting Checkout button action.');
 
           logAttendanceEvent('GEOFENCE_EXIT', employeeId, `[EXIT_TIME_RECORDED] Office geofence exit recorded at ${timeStr}. Event ID: ${exitEventId}`, {
             eventId: exitEventId,
@@ -992,8 +992,8 @@ export const AutomaticAttendanceEngine = {
             const nativeExit = record.recordedExitTime || record.geofenceExitTime;
             // 11:59 PM is only the end-of-day processing boundary; it is NEVER a checkout time
             // when no exit was recorded. If an exit exists, preserve that exact exit time.
-            // If no exit exists, leave checkout unresolved so the existing confirmation/manual-time
-            // workflow appears when the app is opened later (same day or a later day).
+            // If no exit exists, leave checkout unresolved so the employee can enter a
+            // reported time explicitly from the Checkout button for Admin verification.
             if (nativeExit) {
               checkoutTimeStr = nativeExit;
             } else {
@@ -1314,7 +1314,7 @@ export const AutomaticAttendanceEngine = {
         return record;
       }
 
-      console.log('[GEOFENCE EXIT DEBUG] Evaluation result: SHOW_POPUP');
+      console.log('[GEOFENCE EXIT DEBUG] Exit timestamp recorded; awaiting Checkout button action.');
       return this.transitionState(
         employeeId,
         employeeName,
