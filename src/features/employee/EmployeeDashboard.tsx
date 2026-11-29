@@ -744,25 +744,10 @@ export const EmployeeDashboard: React.FC = () => {
 
   const nextUpcomingLeave = upcomingLeaves.length > 0 ? upcomingLeaves[0] : null;
 
+  // Missed checkout is no longer interrupted by an automatic popup.
+  // Employees enter a missing checkout time from the Checkout button on Attendance.
   useEffect(() => {
-    // Check if we need to show the popup for missed today
-    let targetRecord = null;
-    
-    if (todayAttendance && !todayAttendance.checkOutTime && !todayAttendance.exitDetectedTime && !todayAttendance.exitTime) {
-      // If they are checked in today, but their current distance is > 25, they missed the exit detection
-      if (todayAttendance.attendanceType === 'OFFICE' || !todayAttendance.attendanceType) {
-        if (todayAttendance.currentState === 'CHECKED_IN' && todayAttendance.currentDistance && todayAttendance.currentDistance > 25) {
-          targetRecord = todayAttendance;
-        }
-      }
-    }
-
-    // Don't show if they already reported it or if a valid checkout time is present
-    if (targetRecord && targetRecord.checkoutSource !== 'EMPLOYEE_REPORTED' && !hasValidCheckoutTime(targetRecord)) {
-      setShowUnresolvedModal(true);
-    } else {
-      setShowUnresolvedModal(false);
-    }
+    setShowUnresolvedModal(false);
   }, [todayAttendance]);
 
   const handleUnresolvedCheckoutSubmit = async (time: string) => {

@@ -248,6 +248,28 @@ export const onRequest = async ({ request, env }: { request: Request; env: Env }
 
       const exitTime = findAuthoritativeExit(record);
       if (!exitTime) {
+        const now = new Date().toISOString();
+        await patchAttendance(env, token, employeeId + '_' + targetDate, {
+          checkOutTime: null,
+          checkOutMode: 'AUTO_SYSTEM',
+          checkoutType: 'UNRESOLVED',
+          checkoutStatus: 'UNRESOLVED_CHECKOUT',
+          attendanceStatus: 'UNRESOLVED',
+          checkoutFinalized: false,
+          checkoutConfirmed: false,
+          checkoutFinalizationSource: 'NONE',
+          exitDetectionSource: 'NONE',
+          status: 'UNRESOLVED',
+          currentState: 'UNRESOLVED_CHECKOUT',
+          workingHours: null,
+          pendingCheckoutConfirmation: false,
+          pendingCheckoutEventId: null,
+          resolutionSource: null,
+          resolutionReason: 'A valid checkout timestamp was not detected or supplied.',
+          unresolvedAt: now,
+          settledAt: now,
+          updatedAt: now,
+        });
         unresolved++;
         continue;
       }

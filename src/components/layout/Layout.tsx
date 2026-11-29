@@ -24,7 +24,6 @@ import {
 import { NotificationRecord } from '../../types/notification';
 import { motion, AnimatePresence } from 'motion/react';
 import { InAppNotificationToast, ToastPayload } from '../common/InAppNotificationToast';
-import { CheckoutConfirmationModal } from '../attendance/CheckoutConfirmationModal';
 import { GlobalUnresolvedRecovery } from '../common/GlobalUnresolvedRecovery';
 import { PullToRefresh } from '../common/PullToRefresh';
 import { initTaskDeadlineMonitor } from '../../services/planner/taskDeadlineEngine';
@@ -443,7 +442,6 @@ export const Layout: React.FC = () => {
           toastData={activeToastNotif}
           onDismiss={() => setActiveToastNotif(null)}
         />
-        <CheckoutConfirmationModal />
         <GlobalUnresolvedRecovery />
         <PullToRefresh>
           <Outlet />

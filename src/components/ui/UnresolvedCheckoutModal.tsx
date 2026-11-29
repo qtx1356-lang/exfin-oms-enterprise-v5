@@ -28,11 +28,19 @@ export const UnresolvedCheckoutModal: React.FC<Props> = ({ isOpen, onClose, reco
     const nowOnSelectedDate = new Date(record.date);
     nowOnSelectedDate.setHours(now.getHours(), now.getMinutes(), 0, 0);
 
-    if (record.date === now.toISOString().split('T')[0]) {
-       if (selectedDate > now) {
-         setError('Checkout time cannot be in the future.');
-         return;
-       }
+    const kolkataParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(now);
+    const todayKolkata = `${kolkataParts.find(p => p.type === 'year')?.value}-${kolkataParts.find(p => p.type === 'month')?.value}-${kolkataParts.find(p => p.type === 'day')?.value}`;
+    if (record.date === todayKolkata) {
+      const clockParts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+      }).formatToParts(now);
+      const nowMinutes = Number(clockParts.find(p => p.type === 'hour')?.value || 0) * 60 + Number(clockParts.find(p => p.type === 'minute')?.value || 0);
+      if (h * 60 + m > nowMinutes) {
+        setError('Checkout time cannot be in the future.');
+        return;
+      }
     }
 
     if (record.checkInTime) {

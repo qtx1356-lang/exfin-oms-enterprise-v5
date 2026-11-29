@@ -868,9 +868,9 @@ export const AutomaticAttendanceEngine = {
           console.log(`[GEOFENCE EXIT DEBUG] Distance from office: ${Math.round(distance)}m`);
           console.log(`[GEOFENCE EXIT DEBUG] Current attendance state: ${record.currentState}`);
           console.log('[GEOFENCE EXIT DEBUG] Exit prompt resolved outside: false');
-          console.log('[GEOFENCE EXIT DEBUG] Evaluation result: SHOW_POPUP');
+          console.log('[GEOFENCE EXIT DEBUG] Exit timestamp recorded; awaiting Checkout button action.');
 
-          logAttendanceEvent('GEOFENCE_EXIT', employeeId, `[CHECKOUT_POPUP_OPEN] Office geofence exit recorded at ${timeStr}. Event ID: ${exitEventId}`, {
+          logAttendanceEvent('GEOFENCE_EXIT', employeeId, `[EXIT_TIME_RECORDED] Office geofence exit recorded at ${timeStr}. Event ID: ${exitEventId}`, {
             eventId: exitEventId,
             eventTimestamp: eventIso,
             metadata: {
@@ -882,7 +882,6 @@ export const AutomaticAttendanceEngine = {
           });
 
           if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('exfin-checkout-confirmation-needed', { detail: { employeeId, record } }));
             window.dispatchEvent(new CustomEvent('exfin-attendance-updated'));
           }
         }
@@ -993,8 +992,8 @@ export const AutomaticAttendanceEngine = {
             const nativeExit = record.recordedExitTime || record.geofenceExitTime;
             // 11:59 PM is only the end-of-day processing boundary; it is NEVER a checkout time
             // when no exit was recorded. If an exit exists, preserve that exact exit time.
-            // If no exit exists, leave checkout unresolved so the existing confirmation/manual-time
-            // workflow appears when the app is opened later (same day or a later day).
+            // If no exit exists, leave checkout unresolved so the employee can enter a
+            // reported time explicitly from the Checkout button for Admin verification.
             if (nativeExit) {
               checkoutTimeStr = nativeExit;
             } else {
@@ -1298,9 +1297,9 @@ export const AutomaticAttendanceEngine = {
       distance
     });
 
-    // Native Android has verified and recorded the 25m exit, but an exit is NOT a final checkout.
-    // Keep the existing confirmation workflow: the employee can CHECK OUT now or STAY ACTIVE.
-    // If the employee returns inside 25m before confirming checkout, the pending exit is cancelled.
+    // Native Android records the 25m exit timestamp without finalizing checkout.
+    // The employee finalizes it later with the Checkout button; a verified return
+    // inside 25m before checkout clears the pending exit as usual.
     if (isNativeEvent) {
       console.log('[NATIVE_GEOFENCE_EXIT] Exit recorded as pending confirmation; checkout is not finalized.');
     }
@@ -1315,7 +1314,7 @@ export const AutomaticAttendanceEngine = {
         return record;
       }
 
-      console.log('[GEOFENCE EXIT DEBUG] Evaluation result: SHOW_POPUP');
+      console.log('[GEOFENCE EXIT DEBUG] Exit timestamp recorded; awaiting Checkout button action.');
       return this.transitionState(
         employeeId,
         employeeName,
