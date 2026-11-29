@@ -43,6 +43,9 @@ import { useLocationContext } from '../../context/LocationContext';
 import { useRealtimeSync } from '../../context/RealtimeSyncContext';
 import { LocationGate } from '../../components/common/LocationGate';
 import { AttendanceRecord, AttendanceType, OutdoorWorkTypeOption, LiveEmployeeLocation } from '../../types/attendance';
+import { UnresolvedCheckoutModal } from '../../components/ui/UnresolvedCheckoutModal';
+import { AutomaticAttendanceEngine } from '../../services/attendance/automaticAttendanceEngine';
+import { getAuthoritativeExitForCheckout } from '../../utils/forensicAuditUtils';
 import { getStoredLeaves } from '../../services/leave/leaveStorage';
 import { isAttendanceCheckoutUnresolved, isServerAttendanceAuthoritative, getCheckInLocationDetails, getCheckoutLocationDetails, getCurrentLocationDetails, hasValidCheckoutTime, hasOfficeAttendanceForDate } from '../../utils/attendanceUtils';
 import { db } from '../../services/firebase/config';
@@ -264,6 +267,8 @@ export const AttendanceScreen: React.FC = () => {
   const [allRecords, setAllRecords] = useState<AttendanceRecord[]>([]);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [showCheckoutTimeModal, setShowCheckoutTimeModal] = useState(false);
+  const [isSubmittingCheckoutTime, setIsSubmittingCheckoutTime] = useState(false);
 
   // Selected Mode State ('OFFICE' | 'WFH' | 'CLIENT_VISIT' | 'OUTDOOR')
   const [activeMode, setActiveMode] = useState<AttendanceType>('OFFICE');
@@ -309,6 +314,11 @@ export const AttendanceScreen: React.FC = () => {
   };
 
   const todayStr = getFormattedDateStr();
+  const recordedExitTimeForCheckout = useMemo(() => {
+    if (!todayRecord || todayRecord.checkOutTime) return null;
+    const analysis = getAuthoritativeExitForCheckout(todayRecord, todayRecord.eventHistory || []);
+    return analysis.isUnpairedExit ? analysis.authoritativeExitTime : null;
+  }, [todayRecord]);
 
   // Find unresolved records from past days (strictly before today)
   const unresolvedPastRecords = useMemo(() => {
@@ -637,63 +647,95 @@ export const AttendanceScreen: React.FC = () => {
     }
   };
 
-  // Check-Out Handler
-  const handleManualCheckOut = () => executeSensitiveAction('ATTENDANCE_CHECKOUT', () => {
+  // Checkout is employee-initiated. A recorded 25m exit is finalized at its
+  // original timestamp; without an exit, the employee must report a time for Admin review.
+  const handleManualCheckOut = () => executeSensitiveAction('ATTENDANCE_CHECKOUT', async () => {
     if (!todayRecord) return;
+    const currentRecord = getTodayAttendanceRecord(employeeId, todayRecord.date) || todayRecord;
+
     if (isPcBrowser) {
       try {
-        const updated = performPcBrowserCheckOut(todayRecord);
+        const updated = performPcBrowserCheckOut(currentRecord);
         updateAttendanceOptimistically(updated);
         refreshRecords();
-        dismissUnresolvedNotificationForDate(employeeId, todayRecord.date, updated.id).catch(() => {});
+        dismissUnresolvedNotificationForDate(employeeId, currentRecord.date, updated.id).catch(() => {});
         setActionFeedback('PC attendance check-out recorded at ' + updated.checkOutTime + '. Location unavailable on this device.');
       } catch (err: any) { setActionFeedback(err.message || 'PC check-out failed.'); }
       return;
     }
 
-    const isWfh = todayRecord.attendanceType === 'WFH';
-
+    const isWfh = currentRecord.attendanceType === 'WFH';
     if (!isWfh) {
-      if (!liveLocation) {
-        setActionFeedback('Live GPS location required for check-out.');
+      const exitAnalysis = getAuthoritativeExitForCheckout(currentRecord, currentRecord.eventHistory || []);
+      if (exitAnalysis.isUnpairedExit && exitAnalysis.authoritativeExitTime) {
+        try {
+          const updated = AutomaticAttendanceEngine.confirmCheckoutFromExit(
+            employeeId,
+            currentRecord.date,
+            liveLocation ? { latitude: liveLocation.latitude, longitude: liveLocation.longitude } : undefined,
+            currentAddress || 'Raniganj HQ',
+            currentRecord.pendingCheckoutEventId || undefined
+          );
+          if (!updated || updated.checkoutStatus !== 'FINALIZED' || !updated.checkOutTime) {
+            throw new Error('The recorded exit could not be finalized. Please try again.');
+          }
+          updateAttendanceOptimistically(updated);
+          refreshRecords();
+          dismissUnresolvedNotificationForDate(employeeId, currentRecord.date, updated.id).catch(() => {});
+          if (navigator.onLine) await syncPendingAttendanceRecords();
+          setActionFeedback(`Checkout finalized using recorded exit time ${updated.checkOutTime}.`);
+        } catch (err: any) {
+          setActionFeedback(err.message || 'Checkout could not be finalized. Please try again.');
+        }
         return;
       }
 
-      // FINAL GEOLOCATION VERIFICATION FOR RACE CONDITIONS
-      const currentDistance = getDistanceFromLatLonInM(
-        liveLocation.latitude,
-        liveLocation.longitude,
-        OFFICE_LOCATION.latitude,
-        OFFICE_LOCATION.longitude
-      );
-
-      if (currentDistance > 25) {
-        setActionFeedback('Checkout is only available inside the office premises.');
-        return;
-      }
-    }
-
-    const checkoutCoords = liveLocation || (isWfh ? { latitude: todayRecord.latitude || 0, longitude: todayRecord.longitude || 0 } : null);
-
-    if (!checkoutCoords) {
-      setActionFeedback('Live GPS location required for check-out.');
+      // No reliable exit timestamp: ask for the employee's reported time.
+      // submitEmployeeCheckoutTime keeps the record UNRESOLVED pending Admin verification.
+      setShowCheckoutTimeModal(true);
       return;
     }
 
+    const checkoutCoords = liveLocation || { latitude: currentRecord.latitude || 0, longitude: currentRecord.longitude || 0 };
     try {
       const updated = performCheckOut(
-        todayRecord,
+        currentRecord,
         checkoutCoords,
-        isWfh ? (currentAddress || 'Home') : (currentAddress || 'Raniganj HQ')
+        currentAddress || 'Home'
       );
       updateAttendanceOptimistically(updated);
       refreshRecords();
-      dismissUnresolvedNotificationForDate(employeeId, todayRecord.date, updated.id).catch(() => {});
+      dismissUnresolvedNotificationForDate(employeeId, currentRecord.date, updated.id).catch(() => {});
       setActionFeedback(`Manual Check-Out Successful at ${updated.checkOutTime}`);
     } catch (err: any) {
       setActionFeedback(`Check-Out Error: ${err.message}`);
     }
   });
+
+  const handleCheckoutTimeSubmit = async (time: string) => {
+    if (!todayRecord) return;
+    setIsSubmittingCheckoutTime(true);
+    try {
+      const updated = AutomaticAttendanceEngine.submitEmployeeCheckoutTime(
+        employeeId,
+        todayRecord.date,
+        time,
+        false
+      );
+      if (!updated || updated.checkoutSource !== 'EMPLOYEE_REPORTED' || updated.checkoutFinalized) {
+        throw new Error('The reported checkout time could not be saved. Please try again.');
+      }
+      updateAttendanceOptimistically(updated);
+      refreshRecords();
+      setShowCheckoutTimeModal(false);
+      if (navigator.onLine) await syncPendingAttendanceRecords();
+      setActionFeedback(`Checkout time ${time} submitted for Admin verification. Attendance remains unresolved until verified.`);
+    } catch (err: any) {
+      setActionFeedback(err.message || 'Could not submit the checkout time. Please try again.');
+    } finally {
+      setIsSubmittingCheckoutTime(false);
+    }
+  };
 
   // WFH Submit Handler
   const handleWfhSubmit = (e: React.FormEvent) => {
@@ -1294,25 +1336,26 @@ export const AttendanceScreen: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {!todayRecord.checkOutTime ? (
-                    <>
-                      <Button 
-                        onClick={handleManualCheckOut} 
-                        disabled={(!isPcBrowser && !isInsideGeofence) || isVerifying}
-                        className={`w-full py-4 font-black text-sm rounded-2xl transition-all shadow-xl cursor-pointer ${
-                          (isPcBrowser || isInsideGeofence) && !isVerifying
-                            ? 'bg-[var(--danger)] hover:bg-[var(--danger)]/80 text-white border border-[var(--border)] active:scale-[0.98]' 
-                            : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] border border-[var(--border)] cursor-not-allowed opacity-60'
-                        }`}
+                  {!todayRecord.checkoutFinalized && todayRecord.checkoutSource !== 'EMPLOYEE_REPORTED' ? (
+                    <div className="space-y-2">
+                      <Button
+                        onClick={handleManualCheckOut}
+                        disabled={isVerifying}
+                        className="w-full py-4 font-black text-sm rounded-2xl transition-all shadow-xl cursor-pointer bg-[var(--danger)] hover:bg-[var(--danger)]/80 text-white border border-[var(--border)] active:scale-[0.98]"
                       >
                         <LogOut className="w-5 h-5 mr-2" /> {isVerifying ? 'VERIFYING...' : 'CHECK OUT'}
                       </Button>
-                      {!isPcBrowser && !isInsideGeofence && (
-                        <div className="flex items-center justify-center gap-2 text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-widest">
-                          <AlertTriangle className="w-3 h-3 text-[var(--danger)]" /> Office Exit Detected
+                      {recordedExitTimeForCheckout && (
+                        <div className="text-center text-xs font-bold text-[var(--success)]">
+                          Exit time recorded: {recordedExitTimeForCheckout}
                         </div>
                       )}
-                    </>
+                    </div>
+                  ) : todayRecord.checkoutSource === 'EMPLOYEE_REPORTED' && !todayRecord.checkoutFinalized ? (
+                    <div className="w-full py-4 px-4 rounded-2xl bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center gap-2 text-xs font-black tracking-widest">
+                      <Clock className="w-4 h-4" />
+                      <span>CHECKOUT TIME SUBMITTED · PENDING ADMIN REVIEW</span>
+                    </div>
                   ) : (
                     <div className="w-full py-4 px-4 rounded-2xl bg-[var(--success)]/10 text-[var(--success)] border border-[var(--success)]/20 flex items-center justify-center gap-2 text-xs font-black tracking-widest">
                       <CheckCircle2 className="w-4 h-4" />
@@ -1662,6 +1705,16 @@ export const AttendanceScreen: React.FC = () => {
       )}
 
       {/* ==================================================== */}
+      {todayRecord && (
+        <UnresolvedCheckoutModal
+          isOpen={showCheckoutTimeModal}
+          onClose={() => setShowCheckoutTimeModal(false)}
+          record={todayRecord}
+          onSubmit={handleCheckoutTimeSubmit}
+          isSubmitting={isSubmittingCheckoutTime}
+        />
+      )}
+
       {/* UNRESOLVED CHECKOUT NOTICE */}
       {/* ==================================================== */}
       {activeUnresolvedRecord && (
