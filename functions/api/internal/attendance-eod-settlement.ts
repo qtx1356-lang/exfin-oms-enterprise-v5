@@ -139,6 +139,10 @@ function kolkataDateString(date = new Date()): string {
 }
 
 function parseTimeMs(value: unknown, dateStr: string): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Native Android events store epoch milliseconds; preserve their exact event order.
+    return value > 1_000_000_000_000 ? value : 0;
+  }
   const raw = String(value || '').trim();
   if (!raw || INVALID_TIME_VALUES.has(raw)) return 0;
   if (raw.includes('T')) {
@@ -157,9 +161,12 @@ function parseTimeMs(value: unknown, dateStr: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function isExit(type: unknown): boolean {
-  const value = String(type || '').toUpperCase();
-  return value.includes('EXIT') || value === 'OUT';
+function isExit(event: any): boolean {
+  const value = String(event?.eventType || event || '').toUpperCase();
+  // Native Android emits CHECK_OUT + transition EXIT for a geofence exit candidate.
+  // A real employee checkout has no EXIT transition and must not open a geofence cycle.
+  return value.includes('EXIT') || value === 'OUT' ||
+    (value === 'CHECK_OUT' && (String(event?.transition || '').toUpperCase() === 'EXIT' || event?.isExitCandidate === true));
 }
 
 function isReturn(type: unknown): boolean {
@@ -171,14 +178,18 @@ function findAuthoritativeExit(record: Record<string, any>): string | null {
   const checkInMs = parseTimeMs(record.checkInTime, record.date);
   const history = Array.isArray(record.eventHistory) ? [...record.eventHistory] : [];
   const events = history
-    .filter((event) => event && (isExit(event.eventType) || isReturn(event.eventType)))
-    .map((event) => ({ event, ms: parseTimeMs(event.timestamp || event.eventTime, record.date) }))
+    .filter((event) => event && (isExit(event) || isReturn(event.eventType)))
+    .map((event) => ({
+      event,
+      // Native queue payloads use numeric epoch timestamps and "time", not eventTime.
+      ms: parseTimeMs(event.timestamp ?? event.eventTimestamp ?? event.exitTimestamp ?? event.eventTime ?? event.time, record.date)
+    }))
     .filter((item) => item.ms === 0 || item.ms >= checkInMs)
     .sort((a, b) => a.ms - b.ms);
 
   let openExit: { event: any; ms: number } | null = null;
   for (const item of events) {
-    if (isExit(item.event.eventType)) {
+    if (isExit(item.event)) {
       if (!openExit) openExit = item;
     } else if (isReturn(item.event.eventType)) {
       if (openExit && (item.ms === 0 || openExit.ms === 0 || item.ms >= openExit.ms)) openExit = null;
