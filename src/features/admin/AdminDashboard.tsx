@@ -645,6 +645,7 @@ export const AdminDashboard: React.FC = () => {
         ['Employee ID', (r) => r.employeeId || r.employeeCode],
         ['Attendance Type', (r) => r.attendanceType || 'OFFICE'],
         ['Check-In', (r) => r.checkInTime],
+        ['Late', (r) => r.checkInTime ? (isSalaryLateCheckIn(r.checkInTime) ? 'Yes' : 'No') : ''],
         ['First/Recorded Exit', (r) => r.lastExitTime || r.exitTime || r.recordedExitTime],
         ['Latest Return', (r) => r.lastReturnTime || r.returnTime],
         ['Check-Out', (r) => r.checkOutTime],
