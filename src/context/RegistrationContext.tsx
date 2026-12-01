@@ -535,8 +535,9 @@ export const RegistrationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (!activeDb) return false;
     const canonical = normalizeMobile(mobile);
     
-    console.log(`[Verification] Start for: ${mobile} (Canonical: ${canonical})`);
-    
+    const maskedMobile = canonical.length >= 4 ? `******${canonical.slice(-4)}` : '******';
+    console.log(`[Verification] Start for registered mobile ending ${maskedMobile.slice(-4)}`);
+
     if (!canonical || canonical.length < 10) {
       setRecoveryError('Please enter a valid 10-digit mobile number.');
       return false;
@@ -545,18 +546,47 @@ export const RegistrationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setRecoveryLoading(true);
     setRecoveryError(null);
 
-    const timeoutPromise = new Promise((_, reject) => 
-      setTimeout(() => reject(new Error('Verification timed out. Please try again.')), 15000)
-    );
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Account verification is taking too long. Check your connection and try again.')), 30000);
+    });
+
+    // Firestore can temporarily throttle reads during bursts or when the network
+    // reconnects. Retry only transient capacity/network errors, with backoff.
+    const readWithBackoff = async (makeRead: () => Promise<any>) => {
+      const retryable = (error: any) => {
+        const code = String(error?.code || '').toLowerCase();
+        const message = String(error?.message || '').toLowerCase();
+        return code.includes('resource-exhausted') ||
+          code.includes('unavailable') ||
+          code.includes('deadline-exceeded') ||
+          code.includes('aborted') ||
+          message.includes('throttl') ||
+          message.includes('rate limit') ||
+          message.includes('temporarily unavailable');
+      };
+
+      let lastError: any;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          return await Promise.race([makeRead(), timeoutPromise]);
+        } catch (error: any) {
+          lastError = error;
+          if (attempt === 3 || !retryable(error)) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 700 * (2 ** attempt)));
+        }
+      }
+      throw lastError;
+    };
 
     try {
       const regsRef = collection(activeDb, 'registrations');
-      
+
       // Step 1: Optimized query by canonicalMobile
       const q = query(regsRef, where('canonicalMobile', '==', canonical));
-      
-      console.log(`[Verification] Querying Firestore for canonicalMobile: ${canonical}`);
-      const snap = await Promise.race([getDocs(q), timeoutPromise]) as any;
+
+      console.log('[Verification] Looking up registered mobile in Firestore.');
+      const snap = await readWithBackoff(() => getDocs(q)) as any;
       
       let matchedReg: { id: string; data: any } | null = null;
       
@@ -565,9 +595,9 @@ export const RegistrationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         console.log(`[Verification] Match found via canonicalMobile: ${snap.docs[0].id}`);
       } else {
         // Step 2: Fallback query by raw mobileNumber
-        console.log(`[Verification] No canonical match, trying raw mobileNumber query`);
+        console.log('[Verification] No canonical match; checking legacy mobileNumber field.');
         const q2 = query(regsRef, where('mobileNumber', '==', mobile));
-        const snap2 = await Promise.race([getDocs(q2), timeoutPromise]) as any;
+        const snap2 = await readWithBackoff(() => getDocs(q2)) as any;
         if (!snap2.empty) {
           matchedReg = { id: snap2.docs[0].id, data: snap2.docs[0].data() };
           console.log(`[Verification] Match found via raw mobileNumber: ${snap2.docs[0].id}`);
@@ -665,10 +695,19 @@ export const RegistrationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return true;
 
     } catch (err: any) {
-      console.error('[Verification] Error:', err);
-      setRecoveryError(err.message || 'Unable to verify mobile number. Please check your internet connection and try again.');
+      console.error('[Verification] Account recovery lookup failed:', err?.code || err?.message || err);
+      const code = String(err?.code || '').toLowerCase();
+      const message = String(err?.message || '').toLowerCase();
+      if (code.includes('resource-exhausted') || message.includes('throttl') || message.includes('rate limit')) {
+        setRecoveryError('The verification service is temporarily busy. Please wait 30 seconds and try again. Your account has not been changed.');
+      } else if (code.includes('unavailable') || code.includes('deadline-exceeded') || !navigator.onLine) {
+        setRecoveryError('Unable to reach the account verification service. Check your internet connection and try again.');
+      } else {
+        setRecoveryError(err.message || 'Unable to verify your registered mobile number. Please try again.');
+      }
       return false;
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
       setRecoveryLoading(false);
     }
   };
