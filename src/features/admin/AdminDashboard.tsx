@@ -647,7 +647,14 @@ export const AdminDashboard: React.FC = () => {
         ['Check-In', (r) => r.checkInTime],
         ['Late', (r) => r.checkInTime ? (isSalaryLateCheckIn(r.checkInTime) ? 'Yes' : 'No') : ''],
         ['Last Recorded Exit', (r) => analyzeAttendanceForensics(r, r.eventHistory || []).lastExitTime || ''],
-        ['Latest Return', (r) => r.lastReturnTime || r.returnTime],
+        ['Latest Return', (r) => {
+          const forensicEvents = analyzeAttendanceForensics(r, r.eventHistory || []).sortedEvents;
+          const latestReturnEvent = [...forensicEvents].reverse().find((event) => {
+            const type = (event.eventType || '').toUpperCase();
+            return type.includes('RETURN') || type === 'ENTRY' || type === 'REENTRY';
+          });
+          return latestReturnEvent?.eventTime || r.lastReturnTime || r.returnTime || '';
+        }],
         ['Check-Out', (r) => r.checkOutTime],
         ['Working Hours', (r) => r.workingHours || (r.checkInTime && r.checkOutTime ? calculateWorkingHours(r.checkInTime, r.checkOutTime) : '')],
         ['Attendance Status', (r) => r.attendanceStatus || r.status || ''],
