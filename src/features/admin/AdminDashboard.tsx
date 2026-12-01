@@ -2379,13 +2379,37 @@ export const AdminDashboard: React.FC = () => {
               <div className="space-y-1">
                 <label htmlFor="attendance-export-month" className="block text-[10px] font-bold text-purple-300 uppercase tracking-wider">Month-wise Attendance Export</label>
                 <p className="text-[10px] text-purple-200/60">Download all attendance records for the selected month as an Excel-compatible CSV file.</p>
-                <input
-                  id="attendance-export-month"
-                  type="month"
-                  value={attendanceExportMonth}
-                  onChange={(e) => setAttendanceExportMonth(e.target.value)}
-                  className="w-full sm:w-56 bg-[#13072D] border border-purple-500/30 text-white rounded-lg text-xs px-3 py-2 focus:outline-none focus:border-emerald-500/60"
-                />
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    id="attendance-export-month"
+                    aria-label="Select attendance export month"
+                    value={attendanceExportMonth.split('-')[1] || ''}
+                    onChange={(e) => setAttendanceExportMonth(`${attendanceExportMonth.split('-')[0]}-${e.target.value}`)}
+                    className="w-full sm:w-36 bg-[#13072D] border border-purple-500/30 text-white rounded-lg text-xs px-3 py-2 focus:outline-none focus:border-emerald-500/60"
+                  >
+                    {[
+                      ['01', 'January'], ['02', 'February'], ['03', 'March'], ['04', 'April'],
+                      ['05', 'May'], ['06', 'June'], ['07', 'July'], ['08', 'August'],
+                      ['09', 'September'], ['10', 'October'], ['11', 'November'], ['12', 'December']
+                    ].map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                  <select
+                    id="attendance-export-year"
+                    aria-label="Select attendance export year"
+                    value={attendanceExportMonth.split('-')[0] || ''}
+                    onChange={(e) => setAttendanceExportMonth(`${e.target.value}-${attendanceExportMonth.split('-')[1] || '01'}`)}
+                    className="w-full sm:w-28 bg-[#13072D] border border-purple-500/30 text-white rounded-lg text-xs px-3 py-2 focus:outline-none focus:border-emerald-500/60"
+                  >
+                    {Array.from(
+                      { length: Math.max(1, new Date().getFullYear() - 2019 + 1) },
+                      (_, index) => new Date().getFullYear() - index
+                    ).map((year) => (
+                      <option key={year} value={year}>{year}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
               <Button
                 type="button"
