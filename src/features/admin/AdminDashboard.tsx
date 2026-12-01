@@ -646,7 +646,7 @@ export const AdminDashboard: React.FC = () => {
         ['Attendance Type', (r) => r.attendanceType || 'OFFICE'],
         ['Check-In', (r) => r.checkInTime],
         ['Late', (r) => r.checkInTime ? (isSalaryLateCheckIn(r.checkInTime) ? 'Yes' : 'No') : ''],
-        ['First/Recorded Exit', (r) => r.lastExitTime || r.exitTime || r.recordedExitTime],
+        ['Last Recorded Exit', (r) => analyzeAttendanceForensics(r, r.eventHistory || []).lastExitTime || ''],
         ['Latest Return', (r) => r.lastReturnTime || r.returnTime],
         ['Check-Out', (r) => r.checkOutTime],
         ['Working Hours', (r) => r.workingHours || (r.checkInTime && r.checkOutTime ? calculateWorkingHours(r.checkInTime, r.checkOutTime) : '')],
