@@ -40,6 +40,7 @@ import {
   KeyRound,
   Database,
   FileText,
+  Download,
   Settings,
   Info,
   MapPin,
@@ -525,6 +526,8 @@ export const AdminDashboard: React.FC = () => {
 
   const [attendanceFilter, setAttendanceFilter] = useState<'ALL' | 'MISSING_CHECKOUT' | 'LATE'>('ALL');
   const [attendanceSearch, setAttendanceSearch] = useState('');
+  const [attendanceExportMonth, setAttendanceExportMonth] = useState(() => getFormattedDateStr().slice(0, 7));
+  const [isExportingAttendance, setIsExportingAttendance] = useState(false);
 
   const filteredAttendanceRecords = React.useMemo(() => {
     let records = attendanceRecords;
@@ -600,6 +603,86 @@ export const AdminDashboard: React.FC = () => {
 
     return records;
   }, [attendanceRecords, attendanceSearch, attendanceFilter]);
+
+  const handleMonthlyAttendanceExport = async () => {
+    if (!db || !/^\\d{4}-\\d{2}$/.test(attendanceExportMonth)) {
+      window.alert('Please select a valid month before exporting.');
+      return;
+    }
+
+    setIsExportingAttendance(true);
+    try {
+      const [year, month] = attendanceExportMonth.split('-').map(Number);
+      const startDate = `${attendanceExportMonth}-01`;
+      const nextMonth = new Date(Date.UTC(year, month, 1));
+      const endDate = `${nextMonth.getUTCFullYear()}-${String(nextMonth.getUTCMonth() + 1).padStart(2, '0')}-01`;
+
+      // Read the selected month directly from Firestore so the export is not
+      // limited by the dashboard's 1,000-record live attendance window.
+      const monthQuery = query(
+        collection(db, 'attendance'),
+        where('date', '>=', startDate),
+        where('date', '<', endDate)
+      );
+      const snapshot = await getDocs(monthQuery);
+      const firestoreMonthRecords = snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        docId: docSnap.id,
+        ...docSnap.data()
+      } as AttendanceRecord));
+      const records = processAdminAttendanceRecords(firestoreMonthRecords)
+        .filter((record) => typeof record.date === 'string' && record.date >= startDate && record.date < endDate)
+        .sort((a, b) => a.date.localeCompare(b.date) || (a.employeeName || '').localeCompare(b.employeeName || ''));
+
+      if (records.length === 0) {
+        window.alert(`No attendance records were found for ${attendanceExportMonth}.`);
+        return;
+      }
+
+      const columns: Array<[string, (record: AttendanceRecord) => any]> = [
+        ['Date', (r) => r.date],
+        ['Employee Name', (r) => r.employeeName],
+        ['Employee ID', (r) => r.employeeId || r.employeeCode],
+        ['Attendance Type', (r) => r.attendanceType || 'OFFICE'],
+        ['Check-In', (r) => r.checkInTime],
+        ['First/Recorded Exit', (r) => r.lastExitTime || r.exitTime || r.recordedExitTime],
+        ['Latest Return', (r) => r.lastReturnTime || r.returnTime],
+        ['Check-Out', (r) => r.checkOutTime],
+        ['Working Hours', (r) => r.workingHours || (r.checkInTime && r.checkOutTime ? calculateWorkingHours(r.checkInTime, r.checkOutTime) : '')],
+        ['Attendance Status', (r) => r.attendanceStatus || r.status || ''],
+        ['Checkout Status', (r) => getEffectiveCheckoutStatus(r)],
+        ['Check-In Mode', (r) => r.checkInMode],
+        ['Check-Out Mode', (r) => r.checkOutMode],
+        ['Reason / Remarks', (r) => r.reason || r.employeeResolutionReason || r.resolutionReason || ''],
+        ['Check-In Location', (r) => r.checkInTownCity || r.townCity || ''],
+        ['Checkout Location', (r) => r.checkoutTownCity || '']
+      ];
+
+      const escapeCsv = (value: any) => {
+        const text = value === null || value === undefined ? '' : String(value);
+        return `"${text.replace(/"/g, '""')}"`;
+      };
+      const csv = [
+        columns.map(([label]) => escapeCsv(label)).join(','),
+        ...records.map((record) => columns.map(([, getValue]) => escapeCsv(getValue(record))).join(','))
+      ].join('\\r\\n');
+      const blob = new Blob(['\\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `EXFIN-OMS-Attendance-${attendanceExportMonth}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.alert(`Exported ${records.length} attendance records for ${attendanceExportMonth}.`);
+    } catch (error: any) {
+      console.error('[AdminAttendance] Monthly export failed', error);
+      window.alert(`Attendance export failed: ${error?.message || 'Unable to read attendance records.'}`);
+    } finally {
+      setIsExportingAttendance(false);
+    }
+  };
 
   const [collapsedDates, setCollapsedDates] = useState<Record<string, boolean>>({});
 
@@ -2292,6 +2375,29 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
             
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 p-3 bg-[#1A0B36]/50 border border-emerald-500/20 rounded-xl">
+              <div className="space-y-1">
+                <label htmlFor="attendance-export-month" className="block text-[10px] font-bold text-purple-300 uppercase tracking-wider">Month-wise Attendance Export</label>
+                <p className="text-[10px] text-purple-200/60">Download all attendance records for the selected month as an Excel-compatible CSV file.</p>
+                <input
+                  id="attendance-export-month"
+                  type="month"
+                  value={attendanceExportMonth}
+                  onChange={(e) => setAttendanceExportMonth(e.target.value)}
+                  className="w-full sm:w-56 bg-[#13072D] border border-purple-500/30 text-white rounded-lg text-xs px-3 py-2 focus:outline-none focus:border-emerald-500/60"
+                />
+              </div>
+              <Button
+                type="button"
+                onClick={handleMonthlyAttendanceExport}
+                disabled={isExportingAttendance || !attendanceExportMonth}
+                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold py-2.5 px-4 gap-2"
+              >
+                <Download className="w-4 h-4" />
+                {isExportingAttendance ? 'Preparing Export…' : 'Export Selected Month'}
+              </Button>
+            </div>
+
             {groupedAttendanceByDate.length === 0 ? (
               <div className="p-12 text-center text-purple-300/60 bg-[#1A0B36]/30 border border-purple-500/10 rounded-xl">
                 <EmptyState icon={Calendar} title="No Records" description="No attendance records found matching filters." />
