@@ -605,7 +605,7 @@ export const AdminDashboard: React.FC = () => {
   }, [attendanceRecords, attendanceSearch, attendanceFilter]);
 
   const handleMonthlyAttendanceExport = async () => {
-    if (!db || !/^\\d{4}-\\d{2}$/.test(attendanceExportMonth)) {
+    if (!db || !/^\d{4}-\d{2}$/.test(attendanceExportMonth)) {
       window.alert('Please select a valid month before exporting.');
       return;
     }
@@ -665,8 +665,8 @@ export const AdminDashboard: React.FC = () => {
       const csv = [
         columns.map(([label]) => escapeCsv(label)).join(','),
         ...records.map((record) => columns.map(([, getValue]) => escapeCsv(getValue(record))).join(','))
-      ].join('\\r\\n');
-      const blob = new Blob(['\\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
+      ].join('\r\n');
+      const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
