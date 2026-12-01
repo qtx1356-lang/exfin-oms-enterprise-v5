@@ -605,7 +605,7 @@ export const RegistrationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       if (!matchedReg) {
-        console.log(`[Verification] No existing employee found for ${canonical}. Proceeding to new registration.`);
+        console.log(`[Verification] No employee match for registered mobile ending ${maskedMobile.slice(-4)}.`);
         setStatus('unregistered');
         return false;
       }
