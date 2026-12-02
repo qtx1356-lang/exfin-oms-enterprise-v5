@@ -61,6 +61,13 @@ public class GeofenceBroadcastReceiver extends BroadcastReceiver {
         final PendingResult pendingResult = goAsync();
         final AtomicBoolean finishedFlag = new AtomicBoolean(false);
 
+        if ((transitionType == Geofence.GEOFENCE_TRANSITION_ENTER || transitionType == Geofence.GEOFENCE_TRANSITION_DWELL) &&
+                triggeringGeofenceIds != null && triggeringGeofenceIds.contains(OfficeGeofenceHelper.GEOFENCE_ID_PRIMARY_25M)) {
+            // Save the primary 25m boundary event immediately, before async GPS verification.
+            // This write is local-only and succeeds even with mobile data/Wi-Fi disabled.
+            OfficeGeofenceHelper.recordPendingEnterCandidate(context, eventTs);
+        }
+
         if (transitionType == Geofence.GEOFENCE_TRANSITION_EXIT) {
             // Preserve the Play Services boundary timestamp for the authoritative exit
             // record, while still requiring the normal fresh-location verification.
