@@ -116,6 +116,25 @@ public class OfficeGeofenceHelper {
     public static final String KEY_LAST_EXIT_EMPLOYEE_ID = "last_native_exit_employee_id";
     public static final String KEY_LAST_EXIT_SESSION_ID = "last_native_exit_session_id";
     public static final String KEY_LAST_RETURN_TIME = "last_native_return_time";
+    // Preserve the original 25m ENTER transition time while a fresh GPS fix is
+    // acquired. This is device-local and does not depend on internet connectivity.
+    public static final String PREF_PENDING_ENTER_CANDIDATE_TIMESTAMP = "pending_enter_candidate_timestamp";
+    public static final long MAX_PENDING_ENTER_CANDIDATE_AGE_MS = 30L * 60L * 1000L;
+    
+    public static void recordPendingEnterCandidate(Context context, long eventTimestamp) {
+        if (context == null || eventTimestamp <= 0L) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        if (eventTimestamp > now + 30000L || now - eventTimestamp > MAX_PENDING_ENTER_CANDIDATE_AGE_MS) {
+            Log.w(TAG, "[CHECKIN_EVENT_TIME] Ignoring implausible/stale geofence ENTER timestamp=" + eventTimestamp);
+            return;
+        }
+        // commit() is intentional: persist the transition before asynchronous location
+        // verification so Android process death/offline operation cannot lose its time.
+        boolean saved = prefs.edit().putLong(PREF_PENDING_ENTER_CANDIDATE_TIMESTAMP, eventTimestamp).commit();
+        Log.i(TAG, "[CHECKIN_EVENT_TIME] Saved local 25m ENTER timestamp=" + eventTimestamp + " persisted=" + saved);
+    }
+
     public static final String STATE_EXIT_PROMPT_RESOLVED_OUTSIDE = "EXIT_PROMPT_RESOLVED_OUTSIDE";
     public static final String KEY_EXIT_PROMPT_RESOLVED_OUTSIDE = "exit_prompt_resolved_outside";
 
@@ -985,6 +1004,19 @@ public class OfficeGeofenceHelper {
         double lng = location.getLongitude();
         float accuracy = location.getAccuracy();
         long eventTimestamp = (location.getTime() > 0) ? location.getTime() : System.currentTimeMillis();
+        if (transitionType == Geofence.GEOFENCE_TRANSITION_ENTER || transitionType == Geofence.GEOFENCE_TRANSITION_DWELL) {
+            SharedPreferences timePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            long pendingEnterTimestamp = timePrefs.getLong(PREF_PENDING_ENTER_CANDIDATE_TIMESTAMP, 0L);
+            long nowForCandidate = System.currentTimeMillis();
+            if (pendingEnterTimestamp > 0L &&
+                    pendingEnterTimestamp <= nowForCandidate + 30000L &&
+                    nowForCandidate - pendingEnterTimestamp <= MAX_PENDING_ENTER_CANDIDATE_AGE_MS) {
+                // Use the hardware geofence ENTER time for attendance; the fresh fix only
+                // verifies the employee is truly inside 25m. Never replace with sync time.
+                eventTimestamp = pendingEnterTimestamp;
+                Log.i(TAG, "[CHECKIN_EVENT_TIME] Using original offline-capable geofence ENTER timestamp=" + eventTimestamp);
+            }
+        }
 
         double distance = calculateDistance(lat, lng, OFFICE_LAT, OFFICE_LNG);
         saveLastLocationDiagnostic(context, lat, lng, accuracy, eventTimestamp, distance);
@@ -1127,6 +1159,7 @@ public class OfficeGeofenceHelper {
                 // Update native persistent state
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(KEY_LAST_KNOWN_STATE, "INSIDE");
+                editor.remove(PREF_PENDING_ENTER_CANDIDATE_TIMESTAMP);
                 editor.putLong(KEY_LAST_CHECKIN_TIMESTAMP, eventTimestamp);
                 editor.putLong(KEY_LAST_TRANSITION_TIMESTAMP, eventTimestamp);
                 editor.putString(KEY_LAST_PROCESSED_EVENT_ID, eventId);
