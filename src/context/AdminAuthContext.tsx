@@ -355,6 +355,13 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             passwordResetAt: pwdResetTime,
           }));
         } catch (e) {}
+
+        // Publish the verified Firebase user before login() resolves. The login
+        // screen navigates immediately after this promise; without this update,
+        // the dashboard guard can see user=null until onAuthStateChanged finishes
+        // and redirect back to login. A refresh then appears to "fix" the issue.
+        setUser(u);
+        setLoading(false);
       } else {
         await signOut(activeAuth);
         throw new Error('Admin profile not found. Access denied.');
