@@ -20,6 +20,7 @@ import { SuspendedNoticeScreen } from '../features/registration/SuspendedNoticeS
 import { LoadingScreen } from '../components/ui/LoadingScreen';
 import { WelcomeScreen } from '../components/ui/WelcomeScreen';
 import { EmployeeDashboard } from '../features/employee/EmployeeDashboard';
+import { EmployeePortalChooser } from '../features/employee/EmployeePortalChooser';
 import { AttendanceScreen } from '../features/attendance/AttendanceScreen';
 import { ExpenseScreen } from '../features/expenses/ExpenseScreen';
 import { PlannerScreen } from '../features/planner/PlannerScreen';
@@ -226,11 +227,17 @@ export const AppRouter: React.FC = () => {
         {/* Super Admin Routes (Backward Compatibility Redirect) */}
         <Route path="/super-admin/*" element={<Navigate to="/x7Kp9/dashboard" replace />} />
 
-        {/* Standalone browser employee portal. Uses the same employee identity, guards and attendance engine as the native app. */}
+        {/* The standalone employee URL first offers Employee or Admin. Native Android
+            attendance monitoring is already started by MainActivity before this UI renders. */}
+        <Route path="/employee" element={<EmployeePortalChooser />} />
+
+        {/* Employee destination routes retain the existing employee identity and guards. */}
         <Route element={<EmployeeGuard />}>
-          <Route path="/employee" element={<Layout />}>
+          <Route path="/employee/dashboard" element={<Layout />}>
             <Route index element={<EmployeeDashboard />} />
-            <Route path="attendance" element={<FeatureGuard feature="attendance"><AttendanceScreen /></FeatureGuard>} />
+          </Route>
+          <Route path="/employee/attendance" element={<Layout />}>
+            <Route index element={<FeatureGuard feature="attendance"><AttendanceScreen /></FeatureGuard>} />
           </Route>
         </Route>
 
