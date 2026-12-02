@@ -1,6 +1,7 @@
 // CORE BUSINESS RULE — DO NOT MODIFY WITHOUT ATTENDANCE ENGINE REVIEW
 
 import { AttendanceRecord, AttendanceEventType, AttendanceType, AttendanceHistoryEvent } from '../../types/attendance';
+import { Capacitor } from '@capacitor/core';
 import { 
   getTodayAttendanceRecord, 
   saveAttendanceRecord, 
@@ -344,6 +345,13 @@ export const AutomaticAttendanceEngine = {
         officeLongitude: OFFICE_LOCATION.longitude,
         distanceMeters: distance
       });
+    }
+
+    // Native Android attendance transitions are owned by the background native geofence service.
+    // Keep this GPS path for live-location updates, but never let foreground GPS create
+    // competing AUTO_GEOFENCE check-in, exit, or return events on native devices.
+    if (Capacitor.isNativePlatform()) {
+      return record;
     }
 
     // Initial state setup if record doesn't exist
