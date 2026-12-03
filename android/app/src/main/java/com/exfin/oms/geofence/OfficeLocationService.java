@@ -430,10 +430,13 @@ public class OfficeLocationService extends Service {
         String sessionId = activeSession != null ? activeSession.optString("attendanceId", "") : "";
         String sessionDate = activeSession != null ? activeSession.optString("date", "") : "";
 
-        if (candidate > 0 && (candidateSessionId.isEmpty() || candidateSessionId.equals(sessionId)) &&
-                (candidateDate.isEmpty() || candidateDate.equals(sessionDate))) {
+        long candidateAge = candidate > 0L ? Math.abs(System.currentTimeMillis() - candidate) : Long.MAX_VALUE;
+        if (candidate > 0 && candidateAge <= 120000L
+                && (candidateSessionId.isEmpty() || candidateSessionId.equals(sessionId))
+                && (candidateDate.isEmpty() || candidateDate.equals(sessionDate))) {
             return candidate;
         }
+        if (candidate > 0L) clearPendingExitCandidate(this);
         return fallbackTimestamp;
     }
 
@@ -444,7 +447,10 @@ public class OfficeLocationService extends Service {
         String sessionDate = activeSession != null ? activeSession.optString("date", "") : "";
         long existing = prefs.getLong(KEY_PENDING_EXIT_CANDIDATE_TIMESTAMP, 0L);
         String existingSessionId = prefs.getString(KEY_PENDING_EXIT_CANDIDATE_SESSION_ID, "");
-        if (existing > 0 && (existingSessionId.isEmpty() || existingSessionId.equals(sessionId))) return;
+        long existingAge = existing > 0L ? Math.abs(System.currentTimeMillis() - existing) : Long.MAX_VALUE;
+        if (existing > 0 && existingAge <= 120000L
+                && (existingSessionId.isEmpty() || existingSessionId.equals(sessionId))) return;
+        if (existing > 0L) clearPendingExitCandidate(context);
 
         prefs.edit()
                 .putLong(KEY_PENDING_EXIT_CANDIDATE_TIMESTAMP, timestamp)
