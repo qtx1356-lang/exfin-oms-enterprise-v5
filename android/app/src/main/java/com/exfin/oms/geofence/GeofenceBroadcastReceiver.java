@@ -69,28 +69,12 @@ public class GeofenceBroadcastReceiver extends BroadcastReceiver {
         }
 
         if (transitionType == Geofence.GEOFENCE_TRANSITION_EXIT) {
-            // Preserve the Play Services boundary timestamp for the authoritative exit
-            // record, while still requiring the normal fresh-location verification.
-            String eventDate = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                    .format(new java.util.Date(eventTs));
-            SharedPreferences prefs = context.getSharedPreferences(
-                    OfficeGeofenceHelper.PREFS_NAME, Context.MODE_PRIVATE);
-            long existingTimestamp = prefs.getLong(PREF_PENDING_EXIT_CANDIDATE_TIMESTAMP, 0L);
-            String existingDate = prefs.getString(PREF_PENDING_EXIT_CANDIDATE_DATE, "");
-            if (existingTimestamp <= 0L || !eventDate.equals(existingDate)) {
-                prefs.edit()
-                        .putLong(PREF_PENDING_EXIT_CANDIDATE_TIMESTAMP, eventTs)
-                        .putString(PREF_PENDING_EXIT_CANDIDATE_DATE, eventDate)
-                        .remove("pending_exit_candidate_session_id")
-                        .apply();
-            }
-
-            // Do not wait for the service's next periodic GPS callback. The same
-            // authoritative verifier used by the foreground path runs immediately;
-            // if it cannot confirm the exit, its existing fallback leaves attendance
-            // unchanged and the native monitor remains responsible for confirmation.
-            OfficeGeofenceHelper.handleNativeGeofenceTransition(
-                    context, transitionType, triggerLocation, triggeringGeofenceIds, pendingResult);
+            // A Play Services EXIT is only a wake-up hint. It must not persist an
+            // exit timestamp or create an attendance event: indoor GPS drift can
+            // trigger the hardware boundary while the employee remains in the office.
+            Log.i(TAG, "[GEOFENCE_EVENT_RECEIVED] EXIT is wake-up only; multi-sample verifier owns attendance.");
+            OfficeLocationService.start(context);
+            pendingResult.finish();
             return;
         }
 
