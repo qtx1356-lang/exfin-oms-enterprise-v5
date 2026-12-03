@@ -1519,6 +1519,16 @@ public class OfficeGeofenceHelper {
         }
         double distance = calculateDistance(lat, lng, OFFICE_LAT, OFFICE_LNG);
 
+        // Final safety barrier: even if another native caller reaches this method,
+        // a single point whose accuracy circle overlaps the 25m boundary cannot
+        // create an EXIT. The foreground service also enforces 3 samples / 12 sec.
+        if (!isConfidentlyOutsideForAttendance(location, distance)) {
+            Log.w(TAG, "[NATIVE EXIT BLOCKED] Location is not confidently outside 25m (distance="
+                    + String.format(Locale.US, "%.1f", distance) + "m, accuracy=" + accuracy + "m).");
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
+        }
+
         String currentState = getAttendanceState(context);
         boolean isAlreadyResolved = isExitPromptResolvedOutside(context);
 
