@@ -687,11 +687,12 @@ public class OfficeGeofenceHelper {
                         "m (acc=" + triggerLocation.getAccuracy() + "m). Executing immediate background check-in.");
                 evaluateAttendanceDecision(context, triggerLocation, "GEOFENCE_TRIGGER", transitionType, pendingResult, finishedFlag);
                 return;
-            } else if (isExit && trigDist > AUTHORITATIVE_RADIUS_METERS && isLocationTrustworthyForAttendance(triggerLocation)) {
-                Log.i(TAG, "[GEOFENCE_TRIGGER] Immediate authoritative 25m EXIT from geofence trigger: dist=" +
-                        String.format(Locale.US, "%.1f", trigDist) + "m > " + AUTHORITATIVE_RADIUS_METERS +
-                        "m (acc=" + triggerLocation.getAccuracy() + "m). Executing exit processing.");
-                processExitTransition(context, triggerLocation, "NATIVE_GEOFENCE_TRIGGER", "GEOFENCE_TRIGGER", pendingResult, finishedFlag);
+            } else if (isExit) {
+                // Play Services EXIT is a wake-up hint only. A single trigger fix,
+                // even if marked accurate, cannot mutate attendance.
+                Log.i(TAG, "[GEOFENCE_TRIGGER] EXIT received; starting native monitor for multi-sample verification.");
+                OfficeLocationService.start(context);
+                safeFinishPendingResult(pendingResult, finishedFlag);
                 return;
             }
         }
@@ -752,14 +753,10 @@ public class OfficeGeofenceHelper {
                                         fallbackToTrustworthyLocation(context, fusedClient, triggerLocation, transitionType, pendingResult, finishedFlag);
                                     }
                                 } else if (isExit) {
-                                    if (dist > AUTHORITATIVE_RADIUS_METERS && isLocationTrustworthyForAttendance(location)) {
-                                        processExitTransition(context, location, "NATIVE_GEOFENCE_VERIFIED", "FUSED_CURRENT", pendingResult, finishedFlag,
-                                                triggerLocation != null && triggerLocation.getTime() > 0 ? triggerLocation.getTime() : location.getTime());
-                                        return;
-                                    } else {
-                                        Log.i(TAG, "[FUSED_CURRENT] Fresh location did not confirm exit (" + String.format(Locale.US, "%.1f", dist) + "m for transition=" + transitionType + "). Checking triggeringLocation fallback.");
-                                        fallbackToTrustworthyLocation(context, fusedClient, triggerLocation, transitionType, pendingResult, finishedFlag);
-                                    }
+                                    Log.i(TAG, "[FUSED_CURRENT] Fresh location acquired after EXIT wake-up; attendance transition deferred to multi-sample confidence monitor.");
+                                    OfficeLocationService.start(context);
+                                    safeFinishPendingResult(pendingResult, finishedFlag);
+                                    return;
                                 }
                             } else {
                                 Log.w(TAG, "[FUSED_CURRENT] Location is null or not trustworthy. Checking fallback.");
@@ -826,8 +823,11 @@ public class OfficeGeofenceHelper {
         // Primary 25m Exit Fallback: Creates an authoritative PENDING CHECKOUT CANDIDATE.
         // Does NOT finalize checkout. Does NOT fabricate synthetic GPS coordinates.
         if (isExit) {
-            Log.i(TAG, "[EXIT Hardware Fallback] Play Services hardware verified exit from 25m geofence without fresh GPS fix. Processing geofence exit candidate.");
-            processGeofenceExitCandidate(context, triggerLocation, "NATIVE_GEOFENCE_HARDWARE_EXIT", pendingResult, finishedFlag);
+            // No fallback path may create an EXIT from a hardware callback or an
+            // unavailable GPS fix. Wait for confidence-qualified live samples.
+            Log.i(TAG, "[EXIT Hardware Fallback] No trustworthy fresh fix; attendance unchanged while multi-sample verification continues.");
+            OfficeLocationService.start(context);
+            safeFinishPendingResult(pendingResult, finishedFlag);
         } else {
             // Raw Android geofence events must ONLY wake/prime the native location engine.
             // A geofence enter event MUST NEVER by itself create an authoritative check-in.
@@ -889,6 +889,20 @@ public class OfficeGeofenceHelper {
      * Must have valid coordinates, accuracy <= 50m, and location.getTime() must be fresh (age <= 2 mins).
      * Stale cached fixes are strictly rejected for attendance mutation.
      */
+    /**
+     * EXIT confidence rule: the measured point must be farther outside than the
+     * full reported horizontal-accuracy radius plus a 10m safety margin. This
+     * prevents indoor GPS multipath (washroom/lunch-room movement) from being
+     * treated as a physical departure. Callers must additionally debounce samples.
+     */
+    public static boolean isConfidentlyOutsideForAttendance(Location location, double distanceMeters) {
+        if (!isLocationTrustworthyForAttendance(location) || !location.hasAccuracy()) return false;
+        float accuracy = location.getAccuracy();
+        if (accuracy > 20.0f) return false;
+        double requiredDistance = AUTHORITATIVE_RADIUS_METERS + accuracy + 10.0;
+        return distanceMeters > requiredDistance;
+    }
+
     public static boolean isLocationTrustworthyForAttendance(Location location) {
         if (!validateLocation(location)) return false;
         if (location.getTime() <= 0) {
@@ -1192,16 +1206,17 @@ public class OfficeGeofenceHelper {
             consecutiveOutsideReadings++;
             consecutiveInsideReadings = 0;
 
-            // GPS Accuracy & Noise Filter:
-            // If distance is near the 25m boundary (25.1m to 40m), require at least 2 consecutive
-            // outside readings to prevent a single noisy GPS spike from generating a false EXIT event.
-            if (distance <= 40.0 && consecutiveOutsideReadings < 2 && transitionType != Geofence.GEOFENCE_TRANSITION_EXIT) {
-                Log.i(TAG, "[GPS Noise Filter] Near-boundary distance: " + String.format(Locale.US, "%.1f", distance) + "m (reading " + consecutiveOutsideReadings + "/2). Awaiting confirmation before EXIT.");
+            // This legacy evaluator is not the multi-sample exit authority.
+            // Never let a hardware EXIT flag bypass the accuracy/confidence gate.
+            if (!isConfidentlyOutsideForAttendance(location, distance)) {
+                Log.i(TAG, "[GPS Noise Filter] Location uncertainty overlaps the 25m boundary; EXIT rejected.");
                 safeFinishPendingResult(pendingResult, finishedFlag);
                 return;
             }
-
-            processExitTransition(context, location, "NATIVE_GEOFENCE_VERIFIED", locationProvider, pendingResult, finishedFlag);
+            Log.w(TAG, "[GPS Noise Filter] Single-sample EXIT evaluation blocked; foreground monitor must confirm 3 samples.");
+            OfficeLocationService.start(context);
+            safeFinishPendingResult(pendingResult, finishedFlag);
+            return;
             return;
         }
 
