@@ -2,10 +2,14 @@ name: Daily Admin Report Scheduler
 
 on:
   schedule:
-    # Runs every 5 minutes. Attendance settlement uses the previous IST day,
-    # so it is reliable even when every employee app is closed at midnight.
+    # Retry attendance settlement every 5 minutes using the previous IST day.
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      settlement_date:
+        description: "Attendance date to settle (YYYY-MM-DD). Leave blank for the previous IST day."
+        required: false
+        type: string
 
 jobs:
   trigger-daily-report:
@@ -16,8 +20,9 @@ jobs:
         env:
           DAILY_REPORT_URL: ${{ secrets.DAILY_REPORT_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          REQUESTED_SETTLEMENT_DATE: ${{ inputs.settlement_date }}
         run: |
-          set -e
+          set -euo pipefail
 
           BASE_URL="${DAILY_REPORT_URL:-https://your-domain.pages.dev}"
           BASE_URL="${BASE_URL%/}"
@@ -27,6 +32,17 @@ jobs:
             exit 1
           fi
 
+          if [ -n "$REQUESTED_SETTLEMENT_DATE" ]; then
+            if ! [[ "$REQUESTED_SETTLEMENT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "Error: settlement_date must use YYYY-MM-DD."
+              exit 1
+            fi
+            TARGET_DATE="$REQUESTED_SETTLEMENT_DATE"
+          else
+            TARGET_DATE="$(TZ=Asia/Kolkata date -d 'yesterday' +%F)"
+          fi
+
+          echo "Requested attendance settlement date (IST): $TARGET_DATE"
           ATTENDANCE_ENDPOINT="${BASE_URL}/api/internal/attendance-eod-settlement"
           echo "Calling attendance settlement endpoint: $ATTENDANCE_ENDPOINT"
 
@@ -35,23 +51,35 @@ jobs:
             "$ATTENDANCE_ENDPOINT" \
             -H "Authorization: Bearer $CRON_SECRET" \
             -H "Content-Type: application/json" \
-            --data '{}')
+            --data "{\"date\":\"$TARGET_DATE\"}")
 
           echo "Attendance settlement HTTP status: $HTTP_STATUS"
           cat attendance-settlement.json
           echo ""
 
           if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
-            echo "FAILURE: Attendance end-of-day settlement failed."
+            echo "FAILURE: Attendance end-of-day settlement HTTP request failed."
             exit 1
           fi
+
+          RESPONSE_SUCCESS="$(jq -r '.success // false' attendance-settlement.json)"
+          RESPONSE_DATE="$(jq -r '.targetDate // empty' attendance-settlement.json)"
+          if [ "$RESPONSE_SUCCESS" != "true" ]; then
+            echo "FAILURE: Settlement endpoint did not report success."
+            exit 1
+          fi
+          if [ "$RESPONSE_DATE" != "$TARGET_DATE" ]; then
+            echo "FAILURE: Requested $TARGET_DATE but endpoint reported $RESPONSE_DATE."
+            exit 1
+          fi
+          echo "SUCCESS: Settlement endpoint processed the requested date $TARGET_DATE."
 
       - name: Trigger Daily Admin Report Scheduler
         env:
           DAILY_REPORT_URL: ${{ secrets.DAILY_REPORT_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          set -e
+          set -euo pipefail
 
           echo "Triggering Daily Admin Report scheduler..."
 
