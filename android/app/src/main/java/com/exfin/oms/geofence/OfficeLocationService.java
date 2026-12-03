@@ -48,11 +48,12 @@ public class OfficeLocationService extends Service {
     private static final String KEY_PENDING_EXIT_CANDIDATE_SESSION_ID = "pending_exit_candidate_session_id";
     private static final String KEY_PENDING_EXIT_CANDIDATE_DATE = "pending_exit_candidate_date";
 
-    // A single GPS/geofence sample is never authoritative for an attendance
-    // boundary transition. Two consecutive fresh, usable readings are required.
-    // At the normal 2.5-5s location cadence this keeps transitions responsive
-    // while filtering transient GPS jumps such as 25m -> 53m -> 2m.
-    private static final int REQUIRED_OUTSIDE_CONFIRMATIONS = 2;
+    // Indoor GPS multipath can place a phone 30-60m away after only a few
+    // metres of movement. Require three confidence-qualified readings spanning
+    // at least 12 seconds; hardware geofence callbacks only wake this service.
+    private static final int REQUIRED_OUTSIDE_CONFIRMATIONS = 3;
+    private static final long MIN_OUTSIDE_CONFIRMATION_WINDOW_MS = 12000L;
+    private static final long MAX_OUTSIDE_CONFIRMATION_GAP_MS = 20000L;
     private static final int REQUIRED_INSIDE_CONFIRMATIONS = 2;
 
     private static boolean isServiceRunning = false;
@@ -61,6 +62,8 @@ public class OfficeLocationService extends Service {
     private PowerManager.WakeLock cpuWakeLock;
     private int consecutiveOutsideCount = 0;
     private int consecutiveInsideCount = 0;
+    private long firstOutsideConfirmationTime = 0L;
+    private long lastOutsideConfirmationTime = 0L;
 
     public static boolean isRunning() {
         return isServiceRunning;
@@ -287,8 +290,14 @@ public class OfficeLocationService extends Service {
 
         OfficeGeofenceHelper.saveLastLocationDiagnostic(this, lat, lng, accuracy, time, distance);
 
-        if (accuracy > OfficeGeofenceHelper.MAX_USABLE_ACCURACY_METERS) {
-            Log.d(TAG, "Ignoring location update due to poor accuracy: " + accuracy + "m > " + OfficeGeofenceHelper.MAX_USABLE_ACCURACY_METERS + "m");
+        if (!location.hasAccuracy() || accuracy > OfficeGeofenceHelper.MAX_USABLE_ACCURACY_METERS
+                || location.getTime() <= 0L
+                || Math.abs(System.currentTimeMillis() - location.getTime()) > OfficeGeofenceHelper.MAX_ATTENDANCE_LOCATION_AGE_MS) {
+            // An unusable sample breaks the consecutive sequence.
+            consecutiveOutsideCount = 0;
+            firstOutsideConfirmationTime = 0L;
+            lastOutsideConfirmationTime = 0L;
+            Log.d(TAG, "Ignoring stale/inaccurate location update for attendance boundary confirmation.");
             return;
         }
 
@@ -340,36 +349,44 @@ public class OfficeLocationService extends Service {
         String sessionState = activeSession.optString("sessionState", "ACTIVE");
 
         if ("ACTIVE".equalsIgnoreCase(sessionState)) {
-            if (distance > OfficeGeofenceHelper.AUTHORITATIVE_RADIUS_METERS) {
+            boolean confidentlyOutside = OfficeGeofenceHelper.isConfidentlyOutsideForAttendance(location, distance);
+            if (confidentlyOutside) {
                 long candidateTimestamp = getPendingExitCandidateTimestamp(activeSession, time);
                 if (candidateTimestamp <= 0) candidateTimestamp = time;
                 latchPendingExitCandidate(this, activeSession, candidateTimestamp);
 
-                consecutiveOutsideCount++;
-                consecutiveInsideCount = 0;
-                Log.i(TAG, "Outside 25m boundary: " + Math.round(distance) + "m (count: " + consecutiveOutsideCount + "/" + REQUIRED_OUTSIDE_CONFIRMATIONS + "), firstOutsideTimestamp=" + candidateTimestamp);
-
-                // IMPORTANT: do not bypass this confirmation for larger distances.
-                // A transient 53m GPS jump while physically inside must not become an
-                // attendance EXIT. The next fresh fix must confirm the same state.
-                if (consecutiveOutsideCount >= REQUIRED_OUTSIDE_CONFIRMATIONS) {
+                if (lastOutsideConfirmationTime > 0L && time - lastOutsideConfirmationTime > MAX_OUTSIDE_CONFIRMATION_GAP_MS) {
                     consecutiveOutsideCount = 0;
+                    firstOutsideConfirmationTime = 0L;
+                }
+                if (consecutiveOutsideCount == 0) firstOutsideConfirmationTime = time;
+                consecutiveOutsideCount++;
+                lastOutsideConfirmationTime = time;
+                consecutiveInsideCount = 0;
+                long confirmedSpan = time - firstOutsideConfirmationTime;
+                Log.i(TAG, "Confidence-qualified outside sample: distance=" + Math.round(distance)
+                        + "m accuracy=" + Math.round(accuracy) + "m count=" + consecutiveOutsideCount
+                        + "/" + REQUIRED_OUTSIDE_CONFIRMATIONS + " span=" + confirmedSpan + "ms");
+
+                if (consecutiveOutsideCount >= REQUIRED_OUTSIDE_CONFIRMATIONS
+                        && confirmedSpan >= MIN_OUTSIDE_CONFIRMATION_WINDOW_MS) {
                     long authoritativeExitTimestamp = getPendingExitCandidateTimestamp(activeSession, candidateTimestamp);
-                    if (authoritativeExitTimestamp <= 0) authoritativeExitTimestamp = candidateTimestamp;
-                    Log.i(TAG, "[NATIVE ATTENDANCE] Stable 25m exit confirmed; preserving FIRST outside timestamp=" + authoritativeExitTimestamp + "; confirmation=" + time);
+                    if (authoritativeExitTimestamp <= 0) authoritativeExitTimestamp = firstOutsideConfirmationTime;
+                    consecutiveOutsideCount = 0;
+                    firstOutsideConfirmationTime = 0L;
+                    lastOutsideConfirmationTime = 0L;
+                    Log.i(TAG, "[NATIVE ATTENDANCE] Stable confidence-qualified exit confirmed; preserving first candidate timestamp=" + authoritativeExitTimestamp + "; confirmation=" + time);
                     OfficeGeofenceHelper.processExitTransition(
-                            this,
-                            location,
-                            "NATIVE_FUSED_LOCATION",
-                            "FUSED_CURRENT",
-                            null,
-                            null,
-                            authoritativeExitTimestamp
+                            this, location, "NATIVE_FUSED_LOCATION", "FUSED_CURRENT",
+                            null, null, authoritativeExitTimestamp
                     );
                     clearPendingExitCandidate(this);
                 }
             } else {
+                // Uncertainty overlaps the 25m boundary: not proof of leaving.
                 consecutiveOutsideCount = 0;
+                firstOutsideConfirmationTime = 0L;
+                lastOutsideConfirmationTime = 0L;
                 consecutiveInsideCount++;
                 clearPendingExitCandidate(this);
             }
@@ -399,6 +416,8 @@ public class OfficeLocationService extends Service {
             clearPendingExitCandidate(this);
             consecutiveOutsideCount = 0;
             consecutiveInsideCount = 0;
+            firstOutsideConfirmationTime = 0L;
+            lastOutsideConfirmationTime = 0L;
             Log.i(TAG, "Session is finalized for today; continuing native background monitoring for the next attendance day.");
         }
     }
