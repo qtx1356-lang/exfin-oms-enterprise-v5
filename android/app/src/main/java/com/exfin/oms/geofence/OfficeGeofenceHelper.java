@@ -1217,7 +1217,6 @@ public class OfficeGeofenceHelper {
             OfficeLocationService.start(context);
             safeFinishPendingResult(pendingResult, finishedFlag);
             return;
-            return;
         }
 
         safeFinishPendingResult(pendingResult, finishedFlag);
