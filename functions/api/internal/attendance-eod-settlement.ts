@@ -161,6 +161,28 @@ function parseTimeMs(value: unknown, dateStr: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function formatKolkataTime(epochMs: number): string {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date(epochMs));
+}
+
+function getEventDisplayTime(event: any, epochMs: number): string {
+  // Native geofence payloads expose the display time as "time" and the
+  // authoritative event instant as timestamp/eventTimestamp (epoch ms).
+  const candidates = [event?.eventTime, event?.time, event?.exitTime, event?.recordedExitTime];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const value = candidate.trim();
+      if (value && !INVALID_TIME_VALUES.has(value)) return value;
+    }
+  }
+  return epochMs > 0 ? formatKolkataTime(epochMs) : '';
+}
+
 function isExit(event: any): boolean {
   const value = String(event?.eventType || event || '').toUpperCase();
   // Native Android emits CHECK_OUT + transition EXIT for a geofence exit candidate.
@@ -197,7 +219,7 @@ function findAuthoritativeExit(record: Record<string, any>): string | null {
   }
 
   if (openExit) {
-    const time = String(openExit.event.eventTime || '').trim();
+    const time = getEventDisplayTime(openExit.event, openExit.ms);
     if (time && !INVALID_TIME_VALUES.has(time)) return time;
   }
 
