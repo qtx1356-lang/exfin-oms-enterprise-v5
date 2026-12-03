@@ -307,19 +307,32 @@ public class OfficeLocationService extends Service {
         }
 
         if (activeSession == null) {
-            if (distance <= OfficeGeofenceHelper.AUTHORITATIVE_RADIUS_METERS &&
-                    OfficeGeofenceHelper.isLocationTrustworthyForCheckIn(location)) {
-                Log.i(TAG, "[AUTO_CHECKIN_BACKGROUND] Fresh location is inside 25m; creating automatic check-in.");
+            // Current location inside the office is not proof of a new 25m entry.
+            // Do not check in merely because MainActivity opened and the service
+            // received its first location fix. Require a persisted primary-25m ENTER.
+            android.content.SharedPreferences attendancePrefs =
+                    getSharedPreferences(OfficeGeofenceHelper.PREFS_NAME, MODE_PRIVATE);
+            long pendingEnterTimestamp = attendancePrefs.getLong(
+                    OfficeGeofenceHelper.PREF_PENDING_ENTER_CANDIDATE_TIMESTAMP, 0L);
+            long now = System.currentTimeMillis();
+            boolean hasFreshEnterEvent = pendingEnterTimestamp > 0L
+                    && pendingEnterTimestamp <= now + 30000L
+                    && now - pendingEnterTimestamp <= OfficeGeofenceHelper.MAX_PENDING_ENTER_CANDIDATE_AGE_MS;
+
+            if (hasFreshEnterEvent
+                    && distance <= OfficeGeofenceHelper.AUTHORITATIVE_RADIUS_METERS
+                    && OfficeGeofenceHelper.isLocationTrustworthyForCheckIn(location)) {
+                Log.i(TAG, "[AUTO_CHECKIN_BACKGROUND] Verified fresh primary-25m ENTER candidate; original boundary timestamp=" + pendingEnterTimestamp);
                 OfficeGeofenceHelper.evaluateAttendanceDecision(
                         this,
                         location,
-                        "NATIVE_BACKGROUND_FUSED_LOCATION",
+                        "NATIVE_BACKGROUND_GEOFENCE_ENTER_VERIFY",
                         com.google.android.gms.location.Geofence.GEOFENCE_TRANSITION_ENTER,
                         null,
                         null
                 );
             } else {
-                Log.i(TAG, "[AUTO_CHECKIN_BACKGROUND] No active session yet; continuing background monitoring until the 25m boundary is verified.");
+                Log.i(TAG, "[AUTO_CHECKIN_BACKGROUND] No fresh primary-25m ENTER event; current inside location alone cannot create check-in. Monitoring continues.");
             }
             return;
         }
