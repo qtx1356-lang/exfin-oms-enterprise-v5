@@ -275,5 +275,53 @@ service cloud.firestore {
     }
 
 
+
+    // Desktop monitoring is isolated from attendance/location collections.
+    function isDesktopAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admin_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.role in ['ADMIN', 'SUPER_ADMIN']
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.active != false;
+    }
+
+    function isApprovedDesktopEmployee() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/registrations/$(request.auth.uid))
+        && get(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.active != false
+        && get(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status in ['Approved', 'ACTIVE', 'APPROVED', 'APPROVED / ACTIVE'];
+    }
+
+    match /desktop_monitoring_devices/{uid} {
+      allow get: if isDesktopAdmin() || (request.auth != null && request.auth.uid == uid);
+      allow list: if isDesktopAdmin();
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && isApprovedDesktopEmployee()
+        && request.resource.data.uid == uid
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'employeeName', 'computerName', 'agentVersion', 'status', 'lastSeenAt'])
+        && request.resource.data.employeeCode is string
+        && request.resource.data.computerName is string
+        && request.resource.data.agentVersion is string
+        && request.resource.data.status == 'online'
+        && request.resource.data.lastSeenAt is timestamp;
+      allow delete: if isSuperAdmin();
+    }
+
+    match /desktop_monitoring_events/{eventId} {
+      allow create: if isApprovedDesktopEmployee()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'sampledAt', 'state', 'idleSeconds', 'foregroundProcess', 'computerName', 'agentVersion'])
+        && request.resource.data.employeeCode is string
+        && request.resource.data.sampledAt is timestamp
+        && request.resource.data.state in ['active', 'idle']
+        && request.resource.data.idleSeconds is int
+        && request.resource.data.foregroundProcess is string
+        && request.resource.data.computerName is string
+        && request.resource.data.agentVersion is string;
+      allow read: if isDesktopAdmin();
+      allow update, delete: if false;
+    }
+
+
   }
 }
