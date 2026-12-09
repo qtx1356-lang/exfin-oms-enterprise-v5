@@ -348,5 +348,35 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // One document represents one continuous Windows startup-to-shutdown work session.
+    match /desktop_monitoring_sessions/{sessionId} {
+      allow create: if isApprovedDesktopDevice()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'employeeName', 'computerName', 'location', 'status', 'startAt', 'lastHeartbeatAt', 'durationSeconds'])
+        && request.resource.data.employeeCode is string
+        && request.resource.data.employeeName is string
+        && request.resource.data.computerName is string
+        && request.resource.data.location in ['office', 'work_from_home']
+        && request.resource.data.status == 'active'
+        && request.resource.data.startAt is timestamp
+        && request.resource.data.lastHeartbeatAt is timestamp
+        && request.resource.data.durationSeconds is int;
+      allow read: if isDesktopAdmin();
+      allow update: if isApprovedDesktopDevice()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.employeeCode == resource.data.employeeCode
+        && request.resource.data.employeeName == resource.data.employeeName
+        && request.resource.data.computerName == resource.data.computerName
+        && request.resource.data.location == resource.data.location
+        && request.resource.data.startAt == resource.data.startAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'lastHeartbeatAt', 'endAt', 'durationSeconds'])
+        && request.resource.data.status in ['active', 'completed', 'stopped', 'interrupted']
+        && request.resource.data.lastHeartbeatAt is timestamp
+        && request.resource.data.durationSeconds is int
+        && (!('endAt' in request.resource.data) || request.resource.data.endAt is timestamp);
+      allow delete: if false;
+    }
+
   }
 }
