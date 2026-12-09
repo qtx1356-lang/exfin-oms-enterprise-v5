@@ -36,6 +36,7 @@ static void setStatus(const std::wstring& s);
 static bool consentAccepted();
 static void startMonitoring();
 static std::string computerName();
+static std::string isoNow();
 static DWORD g_lastRefreshTick = 0;
 static std::wstring g_dataDir;
 
