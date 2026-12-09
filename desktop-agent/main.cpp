@@ -29,12 +29,19 @@ static const DWORD IDLE_THRESHOLD_SECONDS = 300;
 
 static HWND g_window = nullptr, g_name = nullptr, g_mobile = nullptr, g_notice = nullptr;
 static HWND g_status = nullptr, g_register = nullptr, g_stop = nullptr;
+static HWND g_office = nullptr, g_wfh = nullptr, g_startSession = nullptr, g_locationTitle = nullptr;
 static std::wstring g_uid, g_idToken, g_refreshToken, g_employeeCode, g_employeeName;
+static std::wstring g_sessionId, g_workLocation;
+static std::string g_sessionStart, g_lastHeartbeat;
+static ULONGLONG g_sessionStartTicks = 0, g_lastHeartbeatTicks = 0;
 static bool g_monitoring = false, g_approved = false;
 static const UINT_PTR APPROVAL_TIMER = 1002;
 static void setStatus(const std::wstring& s);
 static bool consentAccepted();
-static void startMonitoring();
+static void startMonitoring(const std::wstring& location);
+static void showWorkLocationPrompt();
+static void closeSession(const char* reason);
+static void recoverPreviousSession();
 static std::string computerName();
 static std::string isoNow();
 static DWORD g_lastRefreshTick = 0;
@@ -106,6 +113,7 @@ static std::wstring appFolder() {
 }
 static std::wstring tokenFile() { return appFolder() + L"\\refresh.dat"; }
 static std::wstring queueFile() { return appFolder() + L"\\pending-activity.dat"; }
+static std::wstring sessionStateFile() { return appFolder() + L"\\session-state.dat"; }
 static bool saveRefreshToken(const std::wstring& token) {
     DATA_BLOB in{ static_cast<DWORD>(token.size() * sizeof(wchar_t)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(token.data())) }, out{};
     if (!CryptProtectData(&in, L"EXFIN OMS refresh token", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
@@ -217,7 +225,7 @@ static void checkApproval() {
     if(status=="approved") {
         g_approved=true;
         KillTimer(g_window,APPROVAL_TIMER);
-        if(consentAccepted()) startMonitoring();
+        if(consentAccepted()) showWorkLocationPrompt();
         else setStatus(L"Approved. Monitoring will start after the notice is acknowledged.");
     } else if(status=="rejected") {
         g_approved=false; KillTimer(g_window,APPROVAL_TIMER);
@@ -376,15 +384,97 @@ static void sampleAndUpload() {
     bool queued = queueActivityEvent(eventJson);
     bool deviceOk = writeDocument(L"desktop_monitoring_devices", g_uid, deviceJson, L"PATCH");
     bool eventsOk = flushQueuedActivity();
-    bool ok = queued && deviceOk && eventsOk;
+    ULONGLONG nowTicks=currentFileTimeTicks();
+    ULONGLONG sessionSeconds=nowTicks>g_sessionStartTicks ? (nowTicks-g_sessionStartTicks)/10000000ULL : 0;
+    g_lastHeartbeat=sampled; g_lastHeartbeatTicks=nowTicks; saveSessionState();
+    bool sessionOk=updateSession("active",sampled,"",sessionSeconds,L"PATCH");
+    bool ok = queued && deviceOk && eventsOk && sessionOk;
     setStatus(ok ? (isIdle ? L"Monitoring: idle (5-minute threshold)" : L"Monitoring: active")
                  : L"Network unavailable or upload pending. Activity is encrypted locally and will retry.");
 }
-static void startMonitoring() {
+static ULONGLONG currentFileTimeTicks() {
+    FILETIME ft{}; GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER value{}; value.LowPart=ft.dwLowDateTime; value.HighPart=ft.dwHighDateTime;
+    return value.QuadPart;
+}
+static std::string sessionJson(const char* status, const std::string& heartbeat, const std::string& endAt, ULONGLONG durationSeconds) {
+    std::string json="{\"fields\":{";
+    json += "\"uid\":{\"stringValue\":\""+jsonEscape(narrow(g_uid))+"\"},";
+    json += "\"employeeCode\":{\"stringValue\":\""+jsonEscape(narrow(g_employeeCode))+"\"},";
+    json += "\"employeeName\":{\"stringValue\":\""+jsonEscape(narrow(g_employeeName))+"\"},";
+    json += "\"computerName\":{\"stringValue\":\""+jsonEscape(computerName())+"\"},";
+    json += "\"location\":{\"stringValue\":\""+jsonEscape(narrow(g_workLocation))+"\"},";
+    json += "\"status\":{\"stringValue\":\""+status+"\"},";
+    json += "\"startAt\":{\"timestampValue\":\""+g_sessionStart+"\"},";
+    json += "\"lastHeartbeatAt\":{\"timestampValue\":\""+heartbeat+"\"},";
+    json += "\"durationSeconds\":{\"integerValue\":\""+std::to_string(durationSeconds)+"\"}";
+    if(!endAt.empty()) json += ",\"endAt\":{\"timestampValue\":\""+endAt+"\"}";
+    json += "}}";
+    return json;
+}
+static bool saveSessionState() {
+    std::ofstream out(sessionStateFile(),std::ios::binary|std::ios::trunc);
+    if(!out) return false;
+    out<<narrow(g_sessionId)<<"\n"<<narrow(g_workLocation)<<"\n"<<g_sessionStart<<"\n"
+       <<g_sessionStartTicks<<"\n"<<g_lastHeartbeat<<"\n"<<g_lastHeartbeatTicks<<"\n";
+    out.flush(); return out.good();
+}
+static void clearSessionState() { DeleteFileW(sessionStateFile().c_str()); }
+static bool updateSession(const char* status, const std::string& heartbeat, const std::string& endAt, ULONGLONG durationSeconds, const wchar_t* method) {
+    if(g_sessionId.empty()) return false;
+    return writeDocument(L"desktop_monitoring_sessions",g_sessionId,sessionJson(status,heartbeat,endAt,durationSeconds),method);
+}
+static void recoverPreviousSession() {
+    std::ifstream in(sessionStateFile(),std::ios::binary);
+    if(!in) return;
+    std::string id,location,start,heartbeat; std::string startTicksText,heartbeatTicksText;
+    std::getline(in,id); std::getline(in,location); std::getline(in,start);
+    std::getline(in,startTicksText); std::getline(in,heartbeat); std::getline(in,heartbeatTicksText);
+    if(id.empty() || start.empty() || heartbeat.empty()) { clearSessionState(); return; }
+    try {
+        g_sessionId=widen(id); g_workLocation=widen(location); g_sessionStart=start;
+        g_sessionStartTicks=std::stoull(startTicksText); g_lastHeartbeat=heartbeat;
+        g_lastHeartbeatTicks=std::stoull(heartbeatTicksText);
+    } catch(...) { clearSessionState(); return; }
+    ULONGLONG duration=g_lastHeartbeatTicks>g_sessionStartTicks ? (g_lastHeartbeatTicks-g_sessionStartTicks)/10000000ULL : 0;
+    if(updateSession("interrupted",g_lastHeartbeat,g_lastHeartbeat,duration,L"PATCH")) clearSessionState();
+    g_sessionId.clear(); g_workLocation.clear(); g_sessionStart.clear();
+    g_sessionStartTicks=0; g_lastHeartbeatTicks=0; g_lastHeartbeat.clear();
+}
+static void closeSession(const char* reason) {
+    if(g_sessionId.empty()) return;
+    ULONGLONG now=currentFileTimeTicks();
+    std::string ended=isoNow();
+    ULONGLONG duration=now>g_sessionStartTicks ? (now-g_sessionStartTicks)/10000000ULL : 0;
+    if(updateSession(reason,ended,ended,duration,L"PATCH")) clearSessionState();
+    else {
+        g_lastHeartbeat=ended; g_lastHeartbeatTicks=now; saveSessionState();
+    }
+    g_monitoring=false; KillTimer(g_window,SAMPLE_TIMER);
+    g_sessionId.clear(); g_workLocation.clear(); g_sessionStart.clear();
+    g_sessionStartTicks=0; g_lastHeartbeatTicks=0; g_lastHeartbeat.clear();
+}
+static void showWorkLocationPrompt() {
+    if(!g_approved || !consentAccepted()) return;
+    ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_notice,SW_HIDE); ShowWindow(g_register,SW_HIDE);
+    ShowWindow(g_locationTitle,SW_SHOW); ShowWindow(g_office,SW_SHOW); ShowWindow(g_wfh,SW_SHOW); ShowWindow(g_startSession,SW_SHOW);
+    setStatus(L"Select your work location for this Windows session.");
+}
+static void startMonitoring(const std::wstring& location) {
     if (!g_approved || g_uid.empty() || g_idToken.empty()) { setStatus(L"Waiting for Admin approval. Monitoring has not started."); return; }
     if (!consentAccepted()) { setStatus(L"Please acknowledge the monitoring notice first."); return; }
-    g_monitoring = true; registerStartup(); setStatus(L"Approved. Monitoring started; updates every 60 seconds.");
-    sampleAndUpload(); SetTimer(g_window, SAMPLE_TIMER, SAMPLE_INTERVAL_MS, nullptr);
+    g_workLocation=location; g_sessionId=widen(narrow(randomId()));
+    g_sessionStart=isoNow(); g_lastHeartbeat=g_sessionStart;
+    g_sessionStartTicks=currentFileTimeTicks(); g_lastHeartbeatTicks=g_sessionStartTicks;
+    ULONGLONG duration=0;
+    if(!writeDocument(L"desktop_monitoring_sessions",g_sessionId,sessionJson("active",g_lastHeartbeat,"",duration),L"POST")) {
+        g_sessionId.clear(); setStatus(L"Could not start the session because it could not be saved. Please retry when connected."); return;
+    }
+    saveSessionState();
+    g_monitoring=true; registerStartup();
+    ShowWindow(g_locationTitle,SW_HIDE); ShowWindow(g_office,SW_HIDE); ShowWindow(g_wfh,SW_HIDE); ShowWindow(g_startSession,SW_HIDE);
+    setStatus(location==L"office" ? L"Office session started. Full time until shutdown will be counted." : L"Work From Home session started. Full time until shutdown will be counted.");
+    sampleAndUpload(); SetTimer(g_window,SAMPLE_TIMER,SAMPLE_INTERVAL_MS,nullptr);
 }
 static void createControls(HWND w) {
     HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
@@ -400,7 +490,12 @@ static void createControls(HWND w) {
     g_register=CreateWindowW(L"BUTTON",L"Register computer",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,24,330,160,32,w,(HMENU)104,nullptr,nullptr);
     g_stop=CreateWindowW(L"BUTTON",L"Stop monitoring",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,198,330,150,32,w,(HMENU)106,nullptr,nullptr);
     HWND exitButton=CreateWindowW(L"BUTTON",L"Close window",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,362,330,130,32,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
-    g_status=label(L"Not registered. Enter your name and mobile number.",24,382,660,36);
+    g_locationTitle=label(L"Select work location for this session:",24,330,500,24);
+    g_office=CreateWindowW(L"BUTTON",L"Office",WS_CHILD|BS_AUTORADIOBUTTON,24,360,120,26,w,(HMENU)108,nullptr,nullptr);
+    g_wfh=CreateWindowW(L"BUTTON",L"Work From Home",WS_CHILD|BS_AUTORADIOBUTTON,160,360,190,26,w,(HMENU)109,nullptr,nullptr);
+    g_startSession=CreateWindowW(L"BUTTON",L"Confirm and Start Monitoring",WS_CHILD|BS_DEFPUSHBUTTON,24,395,230,32,w,(HMENU)110,nullptr,nullptr);
+    ShowWindow(g_locationTitle,SW_HIDE); ShowWindow(g_office,SW_HIDE); ShowWindow(g_wfh,SW_HIDE); ShowWindow(g_startSession,SW_HIDE);
+    g_status=label(L"Not registered. Enter your name and mobile number.",24,445,660,36);
     for(HWND h : {g_name,g_mobile,g_notice,g_register,g_stop}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
 }
 static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
@@ -429,15 +524,28 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case 106:
-            g_monitoring=false; KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); clearConsentAndStartup();
+            closeSession("stopped"); KillTimer(w,APPROVAL_TIMER); clearConsentAndStartup();
             setStatus(L"Monitoring stopped. Automatic start at next Windows login is disabled."); return 0;
+        case 110: {
+            bool office=SendMessageW(g_office,BM_GETCHECK,0,0)==BST_CHECKED;
+            bool wfh=SendMessageW(g_wfh,BM_GETCHECK,0,0)==BST_CHECKED;
+            if(!office && !wfh){setStatus(L"Please select Office or Work From Home.");return 0;}
+            const wchar_t* place=office?L"office":L"work_from_home";
+            const wchar_t* label=office?L"Office":L"Work From Home";
+            std::wstring prompt=L"You selected: "; prompt+=label;
+            prompt+=L". Monitoring will start now and the full session will be counted until Windows shuts down. Continue?";
+            if(MessageBoxW(w,prompt.c_str(),L"Confirm work location",MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)==IDYES) startMonitoring(place);
+            return 0;
+        }
         case 107: ShowWindow(w,SW_HIDE); return 0;
         }
     }
     if (m == WM_TIMER && wp == SAMPLE_TIMER) { sampleAndUpload(); return 0; }
     if (m == WM_TIMER && wp == APPROVAL_TIMER) { checkApproval(); return 0; }
+    if (m == WM_QUERYENDSESSION) { closeSession("completed"); return TRUE; }
+    if (m == WM_ENDSESSION && wp) { closeSession("completed"); return 0; }
     if (m == WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
-    if (m == WM_DESTROY) { KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
+    if (m == WM_DESTROY) { closeSession("stopped"); KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
     return DefWindowProcW(w,m,wp,lp);
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
@@ -450,6 +558,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     registerStartup(); // Show the registration/monitoring window at each Windows user sign-in.
     if(!g_refreshToken.empty() && refreshIdToken()) {
         if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
+        recoverPreviousSession();
         checkApproval();
         SetTimer(w,APPROVAL_TIMER,30000,nullptr);
     }
