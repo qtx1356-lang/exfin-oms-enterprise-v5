@@ -157,7 +157,19 @@ static bool refreshIdToken() {
     g_lastRefreshTick = GetTickCount();
     return true;
 }
-static bool login(const std::wstring& email, const std::wstring& password) {
+static std::wstring resolveEmployeeEmail(const std::wstring& loginId) {
+    std::wstring normalized=loginId;
+    normalized.erase(std::remove_if(normalized.begin(),normalized.end(),[](wchar_t ch){ return iswspace(ch)!=0; }),normalized.end());
+    std::transform(normalized.begin(),normalized.end(),normalized.begin(),[](wchar_t ch){ return static_cast<wchar_t>(towlower(ch)); });
+    if (normalized.empty() || normalized.find_first_of(L"/?#") != std::wstring::npos) return {};
+    std::wstring p=L"/v1/projects/"+std::wstring(PROJECT)+L"/databases/(default)/documents/login_ids/"+normalized+queryKey();
+    auto r=https(L"firestore.googleapis.com",p,L"GET",{});
+    if(r.status!=200) return {};
+    return widen(firestoreString(r.body,"email"));
+}
+static bool login(const std::wstring& emailOrLoginId, const std::wstring& password) {
+    std::wstring email = emailOrLoginId.find(L'@') != std::wstring::npos ? emailOrLoginId : resolveEmployeeEmail(emailOrLoginId);
+    if (email.empty()) return false;
     std::string payload = "{\"email\":\"" + jsonEscape(narrow(email)) + "\",\"password\":\"" + jsonEscape(narrow(password)) + "\",\"returnSecureToken\":true}";
     auto r = https(L"identitytoolkit.googleapis.com", L"/v1/accounts:signInWithPassword" + queryKey(), L"POST", payload);
     if (r.status != 200) return false;
@@ -284,7 +296,7 @@ static void createControls(HWND w) {
     auto label = [&](const wchar_t* t,int x,int y,int width,int height=22){ HWND h=CreateWindowW(L"STATIC",t,WS_CHILD|WS_VISIBLE,x,y,width,height,w,nullptr,nullptr,nullptr); SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE); return h; };
     label(L"EXFIN OMS — Windows Activity Monitor",24,18,460,28);
     label(L"Sign in with your existing employee account",24,58,420);
-    label(L"Email",24,94,70); g_email=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,24,116,350,26,w,(HMENU)101,nullptr,nullptr);
+    label(L"Employee email or Login ID",24,94,260); g_email=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,24,116,350,26,w,(HMENU)101,nullptr,nullptr);
     label(L"Password (used only to sign in; not stored)",24,150,420); g_password=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL,24,172,350,26,w,(HMENU)102,nullptr,nullptr);
     g_notice=CreateWindowW(L"BUTTON",L"I have read the employee monitoring notice and agree to start.",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,24,212,560,26,w,(HMENU)103,nullptr,nullptr);
     label(L"Collected: foreground app process name, active/idle state and timestamps.",24,246,570,22);
