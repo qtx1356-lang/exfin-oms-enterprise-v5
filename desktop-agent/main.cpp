@@ -217,6 +217,7 @@ static std::string foregroundProcess() {
     if (slash != std::wstring::npos) name = name.substr(slash + 1);
     return narrow(name);
 }
+static std::wstring randomId();
 static std::string readEncryptedQueue() {
     HANDLE f=CreateFileW(queueFile().c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_HIDDEN,nullptr);
     if(f==INVALID_HANDLE_VALUE) return {};
@@ -230,6 +231,7 @@ static std::string readEncryptedQueue() {
     SecureZeroMemory(out.pbData,out.cbData); LocalFree(out.pbData); return plain;
 }
 static bool writeEncryptedQueue(const std::string& plain) {
+    if (plain.empty()) { DeleteFileW(queueFile().c_str()); return true; }
     DATA_BLOB in{static_cast<DWORD>(plain.size()),reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))},out{};
     if(!CryptProtectData(&in,L"EXFIN OMS queued desktop activity",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out)) return false;
     std::wstring temp=queueFile()+L".tmp";
