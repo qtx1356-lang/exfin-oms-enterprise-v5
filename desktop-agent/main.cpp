@@ -29,6 +29,7 @@ static HWND g_window = nullptr, g_email = nullptr, g_password = nullptr, g_notic
 static HWND g_status = nullptr, g_start = nullptr, g_stop = nullptr;
 static std::wstring g_uid, g_idToken, g_refreshToken, g_employeeCode, g_employeeName;
 static bool g_monitoring = false;
+static DWORD g_lastRefreshTick = 0;
 static std::wstring g_dataDir;
 
 static std::wstring widen(const std::string& s) {
@@ -153,6 +154,7 @@ static bool refreshIdToken() {
     auto id = jsonString(r.body, "id_token"), refresh = jsonString(r.body, "refresh_token");
     if (id.empty()) return false;
     g_idToken = widen(id); if (!refresh.empty()) { g_refreshToken = widen(refresh); saveRefreshToken(g_refreshToken); }
+    g_lastRefreshTick = GetTickCount();
     return true;
 }
 static bool login(const std::wstring& email, const std::wstring& password) {
@@ -222,10 +224,31 @@ static void registerStartup() {
         RegCloseKey(key);
     }
 }
+static bool consentAccepted() {
+    HKEY key{}; DWORD value=0, size=sizeof(value);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\EXFIN OMS\\DesktopAgent",0,KEY_QUERY_VALUE,&key)!=ERROR_SUCCESS) return false;
+    bool ok=RegQueryValueExW(key,L"ConsentAccepted",nullptr,nullptr,reinterpret_cast<BYTE*>(&value),&size)==ERROR_SUCCESS && value==1;
+    RegCloseKey(key); return ok;
+}
+static void saveConsent() {
+    HKEY key{}; DWORD value=1;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\EXFIN OMS\\DesktopAgent",0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr)==ERROR_SUCCESS) {
+        RegSetValueExW(key,L"ConsentAccepted",0,REG_DWORD,reinterpret_cast<const BYTE*>(&value),sizeof(value)); RegCloseKey(key);
+    }
+}
+static void clearConsentAndStartup() {
+    HKEY key{};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\EXFIN OMS\\DesktopAgent",0,KEY_SET_VALUE,&key)==ERROR_SUCCESS) {
+        RegDeleteValueW(key,L"ConsentAccepted"); RegCloseKey(key);
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&key)==ERROR_SUCCESS) {
+        RegDeleteValueW(key,L"EXFIN OMS Desktop Monitor"); RegCloseKey(key);
+    }
+}
 static void setStatus(const std::wstring& s) { if (g_status) SetWindowTextW(g_status, s.c_str()); }
 static void sampleAndUpload() {
     if (!g_monitoring) return;
-    if (g_idToken.empty() && !refreshIdToken()) { g_monitoring = false; setStatus(L"Sign-in expired. Please sign in again."); return; }
+    if ((g_idToken.empty() || GetTickCount() - g_lastRefreshTick > 45 * 60 * 1000) && !refreshIdToken()) { g_monitoring = false; setStatus(L"Sign-in expired. Please sign in again."); return; }
     DWORD idle = idleSeconds(); bool isIdle = idle >= IDLE_THRESHOLD_SECONDS;
     std::string process = isIdle ? "" : foregroundProcess();
     std::string sampled = isoNow(), uid = narrow(g_uid), code = narrow(g_employeeCode);
@@ -253,7 +276,7 @@ static void sampleAndUpload() {
 }
 static void startMonitoring() {
     if (g_refreshToken.empty() && g_idToken.empty()) { setStatus(L"Please sign in first."); return; }
-    g_monitoring = true; registerStartup(); setStatus(L"Monitoring started. Sampling every 60 seconds.");
+    g_monitoring = true; saveConsent(); registerStartup(); setStatus(L"Monitoring started. Sampling every 60 seconds.");
     sampleAndUpload(); SetTimer(g_window, SAMPLE_TIMER, SAMPLE_INTERVAL_MS, nullptr);
 }
 static void createControls(HWND w) {
@@ -269,7 +292,7 @@ static void createControls(HWND w) {
     label(L"Idle after 5 minutes. Samples are sent every 60 seconds over HTTPS.",24,290,560,22);
     CreateWindowW(L"BUTTON",L"Sign in",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,24,332,100,30,w,(HMENU)104,nullptr,nullptr);
     g_start=CreateWindowW(L"BUTTON",L"Start monitoring",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,136,332,150,30,w,(HMENU)105,nullptr,nullptr);
-    g_stop=CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,298,332,90,30,w,(HMENU)106,nullptr,nullptr);
+    g_stop=CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,298,332,90,30,w,(HMENU)106,nullptr,nullptr);\n    HWND exitButton=CreateWindowW(L"BUTTON",L"Exit",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,398,332,90,30,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
     g_status=label(L"Not monitoring",24,378,600,28);
     for(HWND h : {g_email,g_password,g_notice,g_start,g_stop}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
 }
@@ -306,7 +329,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     HWND w=CreateWindowW(wc.lpszClassName,L"EXFIN OMS Windows Monitor",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,490,nullptr,nullptr,instance,nullptr);
     if (!w) return 1;
     ShowWindow(w,show); UpdateWindow(w);
-    if (!g_refreshToken.empty() && refreshIdToken()) setStatus(L"Saved secure sign-in found. Review the notice and start monitoring.");
+    if (!g_refreshToken.empty() && refreshIdToken()) { if (consentAccepted()) { SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0); startMonitoring(); } else setStatus(L"Saved secure sign-in found. Review the notice and start monitoring."); }
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     return 0;
 }
