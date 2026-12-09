@@ -1,0 +1,37 @@
+name: Release EXFIN Windows Monitor
+on:
+  push:
+    tags:
+      - 'windows-agent-v*'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S desktop-agent -B build-agent -A x64
+      - name: Build Windows monitor
+        run: cmake --build build-agent --config Release
+      - name: Calculate SHA-256
+        id: checksum
+        shell: pwsh
+        run: |
+          $exe = Get-Item "build-agent/Release/EXFINOMS.exe"
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "EXFINOMS.exe size: $($exe.Length) bytes"
+      - name: Publish versioned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = "Automatic update for EXFIN OMS Windows Monitor. SHA256: ${{ steps.checksum.outputs.sha256 }}"
+          gh release create $tag "build-agent/Release/EXFINOMS.exe" --verify-tag --title "EXFIN OMS Windows Monitor $tag" --notes $notes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exfin-oms-windows-monitor-x64-${{ github.ref_name }}
+          path: build-agent/Release/EXFINOMS.exe
+          if-no-files-found: error
