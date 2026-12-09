@@ -9,6 +9,7 @@ This is a small native Win32 C++ companion, separate from the Android app and br
 - Monitoring starts only after the employee acknowledges the on-screen notice.
 - After consent, the agent registers itself to start at Windows sign-in.
 - Samples once per minute and marks the computer idle after 5 minutes without input.
+- Queues activity events locally using DPAPI encryption when the network is unavailable, then retries upload on later samples.
 - Uploads timestamps, active/idle state, computer name and foreground process executable name over HTTPS.
 - Does not collect screenshots, keystrokes, clipboard, passwords, browser page contents or window titles.
 - Stop clears the consent flag and Windows login startup entry.
