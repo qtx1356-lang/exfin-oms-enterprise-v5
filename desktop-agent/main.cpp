@@ -114,6 +114,9 @@ static std::wstring appFolder() {
 static std::wstring tokenFile() { return appFolder() + L"\\refresh.dat"; }
 static std::wstring queueFile() { return appFolder() + L"\\pending-activity.dat"; }
 static std::wstring sessionStateFile() { return appFolder() + L"\\session-state.dat"; }
+static std::wstring uidFile() { return appFolder() + L"\\device-uid.dat"; }
+static void saveUid() { std::ofstream out(uidFile(),std::ios::binary|std::ios::trunc); if(out) out<<narrow(g_uid); }
+static std::wstring loadUid() { std::ifstream in(uidFile(),std::ios::binary); std::string value; if(in) std::getline(in,value); return widen(value); }
 static bool saveRefreshToken(const std::wstring& token) {
     DATA_BLOB in{ static_cast<DWORD>(token.size() * sizeof(wchar_t)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(token.data())) }, out{};
     if (!CryptProtectData(&in, L"EXFIN OMS refresh token", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
@@ -182,7 +185,7 @@ static bool ensureAnonymousSession() {
     auto uid=jsonString(r.body,"localId"), id=jsonString(r.body,"idToken"), refresh=jsonString(r.body,"refreshToken");
     if(uid.empty() || id.empty() || refresh.empty()) return false;
     g_uid=widen(uid); g_idToken=widen(id); g_refreshToken=widen(refresh);
-    return saveRefreshToken(g_refreshToken);
+    saveUid(); return saveRefreshToken(g_refreshToken);
 }
 static bool submitRegistration(const std::wstring& name,const std::wstring& mobile) {
     if(!ensureAnonymousSession()) return false;
@@ -549,7 +552,7 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w,m,wp,lp);
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
-    g_dataDir=appFolder(); g_refreshToken=loadRefreshToken();
+    g_dataDir=appFolder(); g_uid=loadUid(); g_refreshToken=loadRefreshToken();
     WNDCLASSW wc{}; wc.lpfnWndProc=wndProc; wc.hInstance=instance; wc.lpszClassName=L"EXFINOMSDesktopAgent"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW); wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
     RegisterClassW(&wc);
     HWND w=CreateWindowW(wc.lpszClassName,L"EXFIN OMS Windows Monitor",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,470,nullptr,nullptr,instance,nullptr);
