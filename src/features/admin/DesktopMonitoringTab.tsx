@@ -261,7 +261,7 @@ export const DesktopMonitoringTab: React.FC = () => {
               {events.map((e,i) => <tr key={`${e.uid}-${i}`}>
                 <td className="p-3 whitespace-nowrap">{formatTime(e.sampledAt)}</td><td className="p-3">{e.employeeCode || e.uid}</td><td className="p-3">{e.computerName || '—'}</td>
                 <td className="p-3"><span className={e.state === 'idle' ? 'text-amber-300' : 'text-emerald-300'}>{e.state || '—'}</span></td>
-                <td className="p-3">{e.foregroundProcess || (e.state === 'idle' ? 'Idle' : '—')}</td>
+                <td className="p-3">{e.foregroundProcess || (e.state === 'idle' ? 'Idle' : 'Not captured')}</td>
               </tr>)}
               {!loading && events.length === 0 && <tr><td colSpan={5} className="p-8 text-center text-purple-200/60">Activity appears after an approved company computer starts monitoring.</td></tr>}
             </tbody>
