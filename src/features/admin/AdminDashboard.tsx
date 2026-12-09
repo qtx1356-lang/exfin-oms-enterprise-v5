@@ -382,7 +382,8 @@ type AdminTab =
   | 'dailyReport'
   | 'auditLog'
   | 'faq'
-  | 'pendingDeviceApprovals';
+  | 'pendingDeviceApprovals'
+  | 'desktopMonitoring';
 
 export const AdminDashboard: React.FC = () => {
   const { logout, user: adminUser, role = 'ADMIN', authorizedOffice = 'ALL', loginId, mustChangePassword } = useAdminAuth();
@@ -1751,6 +1752,12 @@ export const AdminDashboard: React.FC = () => {
       ],
     },
     {
+      title: 'MONITORING',
+      items: [
+        { id: 'desktopMonitoring' as AdminTab, label: 'Desktop Monitoring', icon: Activity, visible: isSuperAdmin() },
+      ],
+    },
+    {
       title: 'SUPPORT',
       items: [
         { id: 'faq' as AdminTab, label: 'Admin Help & FAQ', icon: HelpCircle, visible: true },
@@ -2295,6 +2302,32 @@ export const AdminDashboard: React.FC = () => {
 
         {/* DAILY ADMIN REPORT TAB (SUPER-ADMIN ONLY) */}
         {activeTab === 'dailyReport' && isSuperAdmin() && <DailyAdminReportTab />}
+
+        {/* DESKTOP MONITORING TAB (SUPER-ADMIN ONLY) */}
+        {activeTab === 'desktopMonitoring' && isSuperAdmin() && (
+          <Card className="p-6 bg-[#250F4C] border border-purple-500/20 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-400/25 flex items-center justify-center">
+                <Activity className="w-5 h-5 text-cyan-300" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-white">EXFIN Windows Monitor</h3>
+                <p className="text-xs text-purple-200/70">Lightweight employee activity agent</p>
+              </div>
+            </div>
+            <div className="rounded-xl border border-purple-400/20 bg-black/15 p-4 space-y-2">
+              <p className="text-sm font-semibold text-white">Monitoring workspace created</p>
+              <p className="text-xs leading-relaxed text-purple-200/80">
+                This is the admin entry point for the separate Windows monitoring program. The agent download,
+                secure data connection, and employee activity reports will be added in the next implementation step.
+                No employee monitoring data is being collected by this page yet.
+              </p>
+              <span className="inline-flex items-center rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                Setup pending
+              </span>
+            </div>
+          </Card>
+        )}
 
         {/* FAQ TAB */}
         {activeTab === 'faq' && <AdminFAQScreen />}
