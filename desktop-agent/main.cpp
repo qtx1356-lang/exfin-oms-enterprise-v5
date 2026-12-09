@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cctype>
 #include <cwctype>
+#include <fstream>
 #include <cstdio>
 #include <objbase.h>
 
@@ -98,6 +99,7 @@ static std::wstring appFolder() {
     return p;
 }
 static std::wstring tokenFile() { return appFolder() + L"\\refresh.dat"; }
+static std::wstring queueFile() { return appFolder() + L"\\pending-activity.dat"; }
 static bool saveRefreshToken(const std::wstring& token) {
     DATA_BLOB in{ static_cast<DWORD>(token.size() * sizeof(wchar_t)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(token.data())) }, out{};
     if (!CryptProtectData(&in, L"EXFIN OMS refresh token", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
@@ -215,6 +217,36 @@ static std::string foregroundProcess() {
     if (slash != std::wstring::npos) name = name.substr(slash + 1);
     return narrow(name);
 }
+static std::string readEncryptedQueue() {
+    HANDLE f=CreateFileW(queueFile().c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_HIDDEN,nullptr);
+    if(f==INVALID_HANDLE_VALUE) return {};
+    DWORD size=GetFileSize(f,nullptr);
+    if(size==INVALID_FILE_SIZE || size>10*1024*1024){CloseHandle(f);return {};}
+    std::vector<BYTE> bytes(size); DWORD got=0; ReadFile(f,bytes.data(),size,&got,nullptr); CloseHandle(f);
+    if(!got) return {};
+    DATA_BLOB in{got,bytes.data()},out{};
+    if(!CryptUnprotectData(&in,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out)) return {};
+    std::string plain(reinterpret_cast<char*>(out.pbData),out.cbData);
+    SecureZeroMemory(out.pbData,out.cbData); LocalFree(out.pbData); return plain;
+}
+static bool writeEncryptedQueue(const std::string& plain) {
+    DATA_BLOB in{static_cast<DWORD>(plain.size()),reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))},out{};
+    if(!CryptProtectData(&in,L"EXFIN OMS queued desktop activity",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out)) return false;
+    std::wstring temp=queueFile()+L".tmp";
+    HANDLE f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_HIDDEN,nullptr);
+    if(f==INVALID_HANDLE_VALUE){LocalFree(out.pbData);return false;}
+    DWORD written=0; bool ok=WriteFile(f,out.pbData,out.cbData,&written,nullptr)&&written==out.cbData;
+    FlushFileBuffers(f); CloseHandle(f); SecureZeroMemory(out.pbData,out.cbData); LocalFree(out.pbData);
+    if(ok) ok=MoveFileExW(temp.c_str(),queueFile().c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    if(!ok) DeleteFileW(temp.c_str());
+    return ok;
+}
+static bool queueActivityEvent(const std::string& json) {
+    std::string queue=readEncryptedQueue();
+    if(queue.size()>5*1024*1024) return false;
+    queue += narrow(randomId()) + "\t" + json + "\n";
+    return writeEncryptedQueue(queue);
+}
 static std::wstring randomId() {
     GUID g{}; CoCreateGuid(&g); wchar_t b[64]{};
     StringFromGUID2(g, b, 64); std::wstring s(b);
@@ -224,10 +256,31 @@ static std::wstring randomId() {
 }
 static bool writeDocument(const std::wstring& collection, const std::wstring& docId, const std::string& json, const wchar_t* method) {
     std::wstring p = L"/v1/projects/" + std::wstring(PROJECT) + L"/databases/(default)/documents/" + collection;
-    if (!docId.empty()) p += L"/" + docId;
-    p += queryKey();
+    if (wcscmp(method,L"PATCH")==0) p += L"/" + docId + queryKey();
+    else if (!docId.empty()) p += L"?documentId=" + docId + L"&key=" + API_KEY;
+    else p += queryKey();
     auto r = https(L"firestore.googleapis.com", p, method, json, g_idToken);
-    return r.status >= 200 && r.status < 300;
+    return (r.status >= 200 && r.status < 300) || (wcscmp(method,L"POST")==0 && r.status==409);
+}
+static bool flushQueuedActivity() {
+    std::string queue=readEncryptedQueue(), remaining;
+    if(queue.empty()) return true;
+    size_t pos=0;
+    while(pos<queue.size()) {
+        size_t end=queue.find('\n',pos); if(end==std::string::npos) end=queue.size();
+        std::string line=queue.substr(pos,end-pos); pos=end+1;
+        if(line.empty()) continue;
+        size_t tab=line.find('\t');
+        if(tab==std::string::npos){continue;}
+        std::wstring id=widen(line.substr(0,tab));
+        std::string payload=line.substr(tab+1);
+        if(!writeDocument(L"desktop_monitoring_events",id,payload,L"POST")) {
+            remaining += line + "\n";
+            if(pos<queue.size()) remaining += queue.substr(pos);
+            break;
+        }
+    }
+    return writeEncryptedQueue(remaining) && remaining.empty();
 }
 static void registerStartup() {
     wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -282,10 +335,12 @@ static void sampleAndUpload() {
         "\"foregroundProcess\":{\"stringValue\":\"" + jsonEscape(process) + "\"},"
         "\"computerName\":{\"stringValue\":\"" + jsonEscape(computerName()) + "\"},"
         "\"agentVersion\":{\"stringValue\":\"" + narrow(AGENT_VERSION) + "\"}}}";
-    bool ok = writeDocument(L"desktop_monitoring_devices", g_uid, deviceJson, L"PATCH")
-        && writeDocument(L"desktop_monitoring_events", randomId(), eventJson, L"POST");
+    bool queued = queueActivityEvent(eventJson);
+    bool deviceOk = writeDocument(L"desktop_monitoring_devices", g_uid, deviceJson, L"PATCH");
+    bool eventsOk = flushQueuedActivity();
+    bool ok = queued && deviceOk && eventsOk;
     setStatus(ok ? (isIdle ? L"Monitoring: idle (5-minute threshold)" : L"Monitoring: active")
-                 : L"Upload failed. Will retry on the next sample.");
+                 : L"Network unavailable or upload pending. Activity is encrypted locally and will retry.");
 }
 static void startMonitoring() {
     if (g_refreshToken.empty() && g_idToken.empty()) { setStatus(L"Please sign in first."); return; }
