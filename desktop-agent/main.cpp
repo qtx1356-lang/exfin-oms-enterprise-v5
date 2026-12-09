@@ -672,7 +672,7 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     }
     if (m == WM_TIMER && wp == SAMPLE_TIMER) { sampleAndUpload(); return 0; }
     if (m == WM_TIMER && wp == APPROVAL_TIMER) { checkApproval(); return 0; }
-    if (m == WM_QUERYENDSESSION) { closeSession("completed"); return TRUE; }
+    if (m == WM_QUERYENDSESSION) return TRUE;
     if (m == WM_ENDSESSION && wp) { closeSession("completed"); return 0; }
     if (m == WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if (m == WM_DESTROY) { closeSession("stopped"); KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
