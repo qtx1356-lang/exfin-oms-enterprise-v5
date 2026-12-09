@@ -4,7 +4,6 @@
 #include <winhttp.h>
 #include <wincrypt.h>
 #include <bcrypt.h>
-#include <winhttp.h>
 #include <string>
 #include <vector>
 #include <sstream>
@@ -36,6 +35,9 @@ static std::wstring g_uid, g_idToken, g_refreshToken, g_employeeCode, g_employee
 static std::wstring g_sessionId, g_workLocation;
 static std::string g_sessionStart, g_lastHeartbeat;
 static ULONGLONG g_sessionStartTicks = 0, g_lastHeartbeatTicks = 0;
+static ULONGLONG g_windowsBootTicks = 0;
+static std::string g_windowsBootIso;
+static bool g_approvalKnownAtStartup = false;
 static bool g_monitoring = false, g_approved = false;
 static const UINT_PTR APPROVAL_TIMER = 1002;
 static void setStatus(const std::wstring& s);
@@ -358,6 +360,13 @@ static std::string isoNow() {
     char b[40]; sprintf_s(b, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
     return b;
 }
+static std::string isoFromFileTimeTicks(ULONGLONG ticks) {
+    ULARGE_INTEGER value{}; value.QuadPart=ticks;
+    FILETIME ft{value.LowPart,value.HighPart}; SYSTEMTIME t{};
+    if(!FileTimeToSystemTime(&ft,&t)) return isoNow();
+    char b[40]; sprintf_s(b,"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
+    return b;
+}
 static std::string computerName() {
     wchar_t b[MAX_COMPUTERNAME_LENGTH + 1]{}; DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
     if (!GetComputerNameW(b, &n)) return "Windows PC";
@@ -580,9 +589,10 @@ static void showWorkLocationPrompt() {
 static void startMonitoring(const std::wstring& location) {
     if (!g_approved || g_uid.empty() || g_idToken.empty()) { setStatus(L"Waiting for Admin approval. Monitoring has not started."); return; }
     if (!consentAccepted()) { setStatus(L"Please acknowledge the monitoring notice first."); return; }
-    g_workLocation=location; g_sessionId=widen(narrow(randomId()));
-    g_sessionStart=isoNow(); g_lastHeartbeat=g_sessionStart;
-    g_sessionStartTicks=currentFileTimeTicks(); g_lastHeartbeatTicks=g_sessionStartTicks;
+    g_workLocation=location; g_sessionId=randomId();
+    g_sessionStartTicks=g_approvalKnownAtStartup && g_windowsBootTicks ? g_windowsBootTicks : currentFileTimeTicks();
+    g_sessionStart=g_approvalKnownAtStartup && !g_windowsBootIso.empty() ? g_windowsBootIso : isoNow();
+    g_lastHeartbeat=isoNow(); g_lastHeartbeatTicks=currentFileTimeTicks();
     ULONGLONG duration=0;
     if(!writeDocument(L"desktop_monitoring_sessions",g_sessionId,sessionJson("active",g_lastHeartbeat,"",duration),L"POST")) {
         g_sessionId.clear(); setStatus(L"Could not start the session because it could not be saved. Please retry when connected."); return;
@@ -667,6 +677,9 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     g_dataDir=appFolder(); g_uid=loadUid(); g_refreshToken=loadRefreshToken();
+    ULONGLONG nowTicks=currentFileTimeTicks();
+    g_windowsBootTicks=nowTicks-static_cast<ULONGLONG>(GetTickCount64())*10000ULL;
+    g_windowsBootIso=isoFromFileTimeTicks(g_windowsBootTicks);
     WNDCLASSW wc{}; wc.lpfnWndProc=wndProc; wc.hInstance=instance; wc.lpszClassName=L"EXFINOMSDesktopAgent"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW); wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
     RegisterClassW(&wc);
     HWND w=CreateWindowW(wc.lpszClassName,L"EXFIN OMS Windows Monitor",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,470,nullptr,nullptr,instance,nullptr);
@@ -678,6 +691,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
         if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
         recoverPreviousSession();
         checkApproval();
+        g_approvalKnownAtStartup=g_approved;
         SetTimer(w,APPROVAL_TIMER,30000,nullptr);
     }
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
