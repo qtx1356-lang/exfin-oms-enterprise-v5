@@ -1,0 +1,149 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Activity, Clock3, Monitor, RefreshCw, ShieldCheck, Download, AlertTriangle } from 'lucide-react';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getActiveDb } from '../../services/firebase/config';
+import { Card } from '../../components/ui/Card';
+
+type Device = {
+  uid: string; employeeCode?: string; employeeName?: string; computerName?: string;
+  agentVersion?: string; status?: string; lastSeenAt?: any;
+};
+type EventRow = {
+  uid: string; employeeCode?: string; sampledAt?: any; state?: 'active' | 'idle';
+  idleSeconds?: number; foregroundProcess?: string; computerName?: string;
+};
+const asDate = (value: any): Date | null => {
+  if (!value) return null;
+  if (typeof value.toDate === 'function') return value.toDate();
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+const formatTime = (value: any) => {
+  const date = asDate(value);
+  return date ? date.toLocaleString() : '—';
+};
+
+export const DesktopMonitoringTab: React.FC = () => {
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [events, setEvents] = useState<EventRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+
+  useEffect(() => {
+    const activeDb = getActiveDb();
+    if (!activeDb) {
+      setError('Firebase database is not available in this session.');
+      setLoading(false);
+      return;
+    }
+    let devicesReady = false;
+    let eventsReady = false;
+    const finishLoading = () => {
+      if (devicesReady && eventsReady) {
+        setLoading(false);
+        setLastRefresh(new Date());
+      }
+    };
+    const stopDevices = onSnapshot(
+      query(collection(activeDb, 'desktop_monitoring_devices'), orderBy('lastSeenAt', 'desc'), limit(200)),
+      snapshot => {
+        setDevices(snapshot.docs.map(item => ({ uid: item.id, ...(item.data() as Omit<Device, 'uid'>) })));
+        devicesReady = true;
+        setError('');
+        finishLoading();
+      },
+      err => { setError(err.message || 'Unable to read desktop devices. Check Firestore rules.'); devicesReady = true; finishLoading(); }
+    );
+    const stopEvents = onSnapshot(
+      query(collection(activeDb, 'desktop_monitoring_events'), orderBy('sampledAt', 'desc'), limit(300)),
+      snapshot => {
+        setEvents(snapshot.docs.map(item => item.data() as EventRow));
+        eventsReady = true;
+        setError('');
+        finishLoading();
+      },
+      err => { setError(err.message || 'Unable to read desktop activity. Check Firestore rules.'); eventsReady = true; finishLoading(); }
+    );
+    return () => { stopDevices(); stopEvents(); };
+  }, []);
+
+  const activeDevices = useMemo(() => devices.filter(d => {
+    const last = asDate(d.lastSeenAt);
+    return d.status === 'online' && !!last && Date.now() - last.getTime() < 3 * 60 * 1000;
+  }).length, [devices]);
+  const activeSamples = events.filter(e => e.state === 'active').length;
+  const idleSamples = events.filter(e => e.state === 'idle').length;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-white">EXFIN Windows Monitor</h2>
+          <p className="text-sm text-purple-200/70">Employee-visible desktop activity, device health and active/idle summaries.</p>
+        </div>
+        <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/releases/latest/download/EXFINOMS.exe"
+          className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400">
+          <Download size={16}/> Download Windows agent
+        </a>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Card className="p-4 bg-[#250F4C] border border-purple-500/20">
+          <div className="flex items-center gap-2 text-purple-200/70 text-xs"><Monitor size={15}/> Registered PCs</div>
+          <div className="mt-2 text-2xl font-bold text-white">{devices.length}</div>
+        </Card>
+        <Card className="p-4 bg-[#250F4C] border border-purple-500/20">
+          <div className="flex items-center gap-2 text-purple-200/70 text-xs"><Activity size={15}/> Recently online</div>
+          <div className="mt-2 text-2xl font-bold text-emerald-300">{activeDevices}</div>
+          <p className="text-[11px] text-purple-200/60">Seen within the last 3 minutes</p>
+        </Card>
+        <Card className="p-4 bg-[#250F4C] border border-purple-500/20">
+          <div className="flex items-center gap-2 text-purple-200/70 text-xs"><Clock3 size={15}/> Recent active / idle samples</div>
+          <div className="mt-2 text-2xl font-bold text-white">{activeSamples} / {idleSamples}</div>
+          <p className="text-[11px] text-purple-200/60">Latest 300 activity records</p>
+        </Card>
+      </div>
+
+      {error && <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-100"><AlertTriangle className="mr-2 inline" size={16}/>{error}</div>}
+      <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
+        <div className="flex items-center justify-between border-b border-purple-400/15 p-4">
+          <div className="flex items-center gap-2 text-white font-semibold"><ShieldCheck size={17} className="text-cyan-300"/> Employee computers</div>
+          <span className="text-xs text-purple-200/60">{loading ? 'Loading…' : lastRefresh ? `Live • refreshed ${lastRefresh.toLocaleTimeString()}` : 'Waiting for agent data'}</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[650px] text-left text-sm">
+            <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Computer</th><th className="p-3">Agent</th><th className="p-3">Last seen</th><th className="p-3">Status</th></tr></thead>
+            <tbody className="divide-y divide-purple-400/10 text-purple-50">
+              {devices.map(d => <tr key={d.uid}>
+                <td className="p-3"><div className="font-semibold">{d.employeeName || 'Employee'}</div><div className="text-xs text-purple-200/60">{d.employeeCode || d.uid}</div></td>
+                <td className="p-3">{d.computerName || '—'}</td><td className="p-3">{d.agentVersion || '—'}</td>
+                <td className="p-3">{formatTime(d.lastSeenAt)}</td>
+                <td className="p-3"><span className={`rounded-full px-2 py-1 text-xs ${d.status === 'online' ? 'bg-emerald-400/15 text-emerald-300' : 'bg-slate-400/15 text-slate-300'}`}>{d.status || 'unknown'}</span></td>
+              </tr>)}
+              {!loading && devices.length === 0 && <tr><td colSpan={5} className="p-8 text-center text-purple-200/60">No Windows agents have reported yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
+        <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Recent activity samples</div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-sm">
+            <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Time</th><th className="p-3">Employee</th><th className="p-3">Computer</th><th className="p-3">State</th><th className="p-3">Foreground process</th></tr></thead>
+            <tbody className="divide-y divide-purple-400/10 text-purple-50">
+              {events.map((e,i) => <tr key={`${e.uid}-${i}`}>
+                <td className="p-3 whitespace-nowrap">{formatTime(e.sampledAt)}</td><td className="p-3">{e.employeeCode || e.uid}</td><td className="p-3">{e.computerName || '—'}</td>
+                <td className="p-3"><span className={e.state === 'idle' ? 'text-amber-300' : 'text-emerald-300'}>{e.state || '—'}</span></td>
+                <td className="p-3">{e.foregroundProcess || (e.state === 'idle' ? 'Idle' : '—')}</td>
+              </tr>)}
+              {!loading && events.length === 0 && <tr><td colSpan={5} className="p-8 text-center text-purple-200/60">Activity will appear here after an employee signs in, acknowledges the notice and starts the agent.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      <p className="text-xs leading-relaxed text-purple-200/50">Privacy boundary: this agent records foreground application process names and active/idle state only. It does not capture screenshots, keystrokes, passwords, clipboard contents, browser page contents or window titles.</p>
+    </div>
+  );
+};
