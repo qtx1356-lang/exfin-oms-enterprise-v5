@@ -46,6 +46,9 @@ static void startMonitoring(const std::wstring& location);
 static void showWorkLocationPrompt();
 static void closeSession(const char* reason);
 static void recoverPreviousSession();
+static ULONGLONG currentFileTimeTicks();
+static bool saveSessionState();
+static bool updateSession(const char* status, const std::string& heartbeat, const std::string& endAt, ULONGLONG durationSeconds, const wchar_t* method);
 static std::string computerName();
 static std::string isoNow();
 static DWORD g_lastRefreshTick = 0;
@@ -530,7 +533,7 @@ static std::string sessionJson(const char* status, const std::string& heartbeat,
     json += "\"employeeName\":{\"stringValue\":\""+jsonEscape(narrow(g_employeeName))+"\"},";
     json += "\"computerName\":{\"stringValue\":\""+jsonEscape(computerName())+"\"},";
     json += "\"location\":{\"stringValue\":\""+jsonEscape(narrow(g_workLocation))+"\"},";
-    json += "\"status\":{\"stringValue\":\""+status+"\"},";
+    json += std::string("\"status\":{\"stringValue\":\"")+status+"\"},";
     json += "\"startAt\":{\"timestampValue\":\""+g_sessionStart+"\"},";
     json += "\"lastHeartbeatAt\":{\"timestampValue\":\""+heartbeat+"\"},";
     json += "\"durationSeconds\":{\"integerValue\":\""+std::to_string(durationSeconds)+"\"}";
