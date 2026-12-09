@@ -24,7 +24,7 @@
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
 #ifndef EXFIN_AGENT_VERSION
-#define EXFIN_AGENT_VERSION L"0.2.0"
+#define EXFIN_AGENT_VERSION L"0.2.2"
 #endif
 static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
@@ -414,16 +414,83 @@ static DWORD idleSeconds() {
     LASTINPUTINFO i{ sizeof(i) }; if (!GetLastInputInfo(&i)) return 0;
     return (GetTickCount() - i.dwTime) / 1000;
 }
+static std::wstring lowerProcessName(std::wstring value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+        [](wchar_t ch) { return static_cast<wchar_t>(towlower(ch)); });
+    return value;
+}
+static std::string processNameForWindow(HWND window) {
+    if (!window) return {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid) return {};
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return {};
+    wchar_t path[32768]{};
+    DWORD length = static_cast<DWORD>(std::size(path));
+    BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    std::wstring name;
+    if (ok) {
+        name.assign(path, length);
+        size_t slash = name.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) name = name.substr(slash + 1);
+    }
+    if (ok && lowerProcessName(name) == L"applicationframehost.exe") {
+        // UWP apps such as Snipping Tool can present their foreground surface
+        // through ApplicationFrameHost. Resolve its AppUserModelID when Windows
+        // exposes it, without reading window titles or app contents.
+        using GetAppUserModelIdFn = LONG (WINAPI*)(HANDLE, UINT32*, PWSTR);
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        auto getAppId = kernel ? reinterpret_cast<GetAppUserModelIdFn>(
+            GetProcAddress(kernel, "GetApplicationUserModelId")) : nullptr;
+        if (getAppId) {
+            UINT32 appIdLength = 0;
+            LONG status = getAppId(process, &appIdLength, nullptr);
+            if (status == ERROR_INSUFFICIENT_BUFFER && appIdLength > 1 && appIdLength < 2048) {
+                std::wstring appId(appIdLength, L'\\0');
+                if (getAppId(process, &appIdLength, appId.data()) == ERROR_SUCCESS) {
+                    appId.resize(wcsnlen_s(appId.c_str(), appId.size()));
+                    std::wstring lowerId = lowerProcessName(appId);
+                    if (lowerId.find(L"screensketch") != std::wstring::npos ||
+                        lowerId.find(L"snippingtool") != std::wstring::npos ||
+                        lowerId.find(L"screenclippinghost") != std::wstring::npos) {
+                        name = L"SnippingTool.exe";
+                    }
+                }
+            }
+        }
+    }
+    CloseHandle(process);
+    return name.empty() ? std::string() : narrow(name);
+}
 static std::string foregroundProcess() {
-    HWND w = GetForegroundWindow(); if (!w) return "unknown";
-    DWORD pid = 0; GetWindowThreadProcessId(w, &pid); if (!pid) return "unknown";
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return "unknown";
-    wchar_t path[MAX_PATH]{}; DWORD n = MAX_PATH;
-    BOOL ok = QueryFullProcessImageNameW(p, 0, path, &n); CloseHandle(p);
-    if (!ok) return "unknown";
-    std::wstring name(path); size_t slash = name.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) name = name.substr(slash + 1);
-    return narrow(name);
+    HWND foreground = GetForegroundWindow();
+    if (!foreground) return "unknown";
+    HWND root = GetAncestor(foreground, GA_ROOT);
+    HWND rootOwner = GetAncestor(foreground, GA_ROOTOWNER);
+    HWND candidates[] = {
+        foreground,
+        root,
+        rootOwner,
+        root ? GetLastActivePopup(root) : nullptr
+    };
+    std::string frameHost;
+    for (HWND candidate : candidates) {
+        if (!candidate) continue;
+        std::string name = processNameForWindow(candidate);
+        if (name.empty()) continue;
+        std::string lower = name;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+            [](unsigned char ch) { return static_cast<char>(tolower(ch)); });
+        if (lower == "applicationframehost.exe") {
+            frameHost = name;
+            continue;
+        }
+        return name;
+    }
+    // Keep the visible Windows app-frame host identifiable if its package ID
+    // cannot be queried; never send an empty process name for an active sample.
+    return frameHost.empty() ? "unknown" : frameHost;
 }
 static std::wstring randomId();
 static std::string readEncryptedQueue() {
