@@ -427,7 +427,7 @@ static std::string processNameForWindow(HWND window) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return {};
     wchar_t path[32768]{};
-    DWORD length = static_cast<DWORD>(std::size(path));
+    DWORD length = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
     BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
     std::wstring name;
     if (ok) {
