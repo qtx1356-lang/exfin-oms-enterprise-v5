@@ -1,6 +1,10 @@
 name: Build EXFIN Windows Monitor
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'desktop-agent/**'
+      - '.github/workflows/windows-monitor-agent.yml'
   push:
     branches: [main, feature/native-windows-monitoring-agent]
     paths:
