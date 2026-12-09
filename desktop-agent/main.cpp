@@ -104,6 +104,25 @@ static std::string jsonStringAt(const std::string& json, const std::string& key,
     for(++p;p<json.size();++p){char ch=json[p];if(esc){out+=ch=='n'?'\n':ch;esc=false;}else if(ch=='\\')esc=true;else if(ch=='"')break;else out+=ch;}
     return out;
 }
+static std::string jsonReleaseObjectAt(const std::string& json, size_t memberPos) {
+    size_t start = json.rfind("{\"url\":", memberPos);
+    if (start == std::string::npos) return {};
+    int depth = 0;
+    bool inString = false, escaped = false;
+    for (size_t i = start; i < json.size(); ++i) {
+        char ch = json[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch == '\\') escaped = true;
+            else if (ch == '"') inString = false;
+            continue;
+        }
+        if (ch == '"') inString = true;
+        else if (ch == '{') ++depth;
+        else if (ch == '}' && --depth == 0) return json.substr(start, i - start + 1);
+    }
+    return {};
+}
 static bool parseVersion(const std::string& value, unsigned long& major, unsigned long& minor, unsigned long& patch) {
     return sscanf_s(value.c_str(),"%lu.%lu.%lu",&major,&minor,&patch)==3;
 }
@@ -243,19 +262,26 @@ static HttpResult https(const wchar_t* host, const std::wstring& path, const wch
     WinHttpCloseHandle(connect); WinHttpCloseHandle(session); return result;
 }
 static void checkForAgentUpdate() {
-    auto response=https(L"api.github.com",L"/repos/qtx1356-lang/exfin-oms-enterprise-v5/releases/latest",L"GET",{});
+    auto response=https(L"api.github.com",L"/repos/qtx1356-lang/exfin-oms-enterprise-v5/releases?per_page=50",L"GET",{});
     if(response.status!=200) return;
-    std::string tag=jsonString(response.body,"tag_name");
     const std::string prefix="windows-agent-v";
-    if(tag.rfind(prefix,0)!=0) return;
+    std::string release, tag;
+    size_t tagPos=0;
+    while((tagPos=response.body.find("\"tag_name\"",tagPos))!=std::string::npos) {
+        std::string candidate=jsonReleaseObjectAt(response.body,tagPos);
+        std::string candidateTag=jsonString(candidate,"tag_name");
+        if(candidateTag.rfind(prefix,0)==0) { release=candidate; tag=candidateTag; break; }
+        tagPos+=10;
+    }
+    if(release.empty()) return;
     std::string version=tag.substr(prefix.size());
     unsigned long a=0,b=0,d=0,ca=0,cb=0,cd=0;
     if(!parseVersion(version,a,b,d) || !parseVersion(narrow(AGENT_VERSION),ca,cb,cd)) return;
     if(a<ca || (a==ca && b<cb) || (a==ca && b==cb && d<=cd)) return;
-    size_t assetPos=response.body.find("\"EXFINOMS.exe\"");
+    size_t assetPos=release.find("\"EXFINOMS.exe\"");
     if(assetPos==std::string::npos) return;
-    std::string url=jsonStringAt(response.body,"browser_download_url",assetPos);
-    std::string releaseNotes=jsonString(response.body,"body");
+    std::string url=jsonStringAt(release,"browser_download_url",assetPos);
+    std::string releaseNotes=jsonString(release,"body");
     size_t hashPos=releaseNotes.find("SHA256:");
     if(url.empty() || hashPos==std::string::npos) return;
     std::string expected=releaseNotes.substr(hashPos+7);
