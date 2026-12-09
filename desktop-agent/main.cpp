@@ -27,10 +27,14 @@ static const UINT_PTR SAMPLE_TIMER = 1001;
 static const UINT SAMPLE_INTERVAL_MS = 60000;
 static const DWORD IDLE_THRESHOLD_SECONDS = 300;
 
-static HWND g_window = nullptr, g_email = nullptr, g_password = nullptr, g_notice = nullptr;
-static HWND g_status = nullptr, g_start = nullptr, g_stop = nullptr;
+static HWND g_window = nullptr, g_name = nullptr, g_mobile = nullptr, g_notice = nullptr;
+static HWND g_status = nullptr, g_register = nullptr, g_stop = nullptr;
 static std::wstring g_uid, g_idToken, g_refreshToken, g_employeeCode, g_employeeName;
-static bool g_monitoring = false;
+static bool g_monitoring = false, g_approved = false;
+static const UINT_PTR APPROVAL_TIMER = 1002;
+static void setStatus(const std::wstring& s);
+static bool consentAccepted();
+static void startMonitoring();
 static DWORD g_lastRefreshTick = 0;
 static std::wstring g_dataDir;
 
@@ -160,37 +164,65 @@ static bool refreshIdToken() {
     g_lastRefreshTick = GetTickCount();
     return true;
 }
-static std::wstring resolveEmployeeEmail(const std::wstring& loginId) {
-    std::wstring normalized=loginId;
-    normalized.erase(std::remove_if(normalized.begin(),normalized.end(),[](wchar_t ch){ return iswspace(ch)!=0; }),normalized.end());
-    std::transform(normalized.begin(),normalized.end(),normalized.begin(),[](wchar_t ch){ return static_cast<wchar_t>(towlower(ch)); });
-    if (normalized.empty() || normalized.find_first_of(L"/?#") != std::wstring::npos) return {};
-    std::wstring p=L"/v1/projects/"+std::wstring(PROJECT)+L"/databases/(default)/documents/login_ids/"+normalized+queryKey();
-    auto r=https(L"firestore.googleapis.com",p,L"GET",{});
-    if(r.status!=200) return {};
-    return widen(firestoreString(r.body,"email"));
-}
-static bool login(const std::wstring& emailOrLoginId, const std::wstring& password) {
-    std::wstring email = emailOrLoginId.find(L'@') != std::wstring::npos ? emailOrLoginId : resolveEmployeeEmail(emailOrLoginId);
-    if (email.empty()) return false;
-    std::string payload = "{\"email\":\"" + jsonEscape(narrow(email)) + "\",\"password\":\"" + jsonEscape(narrow(password)) + "\",\"returnSecureToken\":true}";
-    auto r = https(L"identitytoolkit.googleapis.com", L"/v1/accounts:signInWithPassword" + queryKey(), L"POST", payload);
+static bool ensureAnonymousSession() {
+    if (!g_refreshToken.empty() && refreshIdToken()) return true;
+    auto r = https(L"identitytoolkit.googleapis.com", L"/v1/accounts:signUp" + queryKey(), L"POST",
+        "{\"returnSecureToken\":true}");
     if (r.status != 200) return false;
-    auto uid = jsonString(r.body, "localId"), id = jsonString(r.body, "idToken"), refresh = jsonString(r.body, "refreshToken");
-    if (uid.empty() || id.empty() || refresh.empty()) return false;
-    g_uid = widen(uid); g_idToken = widen(id); g_refreshToken = widen(refresh);
-    if (!saveRefreshToken(g_refreshToken)) return false;
-    // Registration is fetched with the employee's own Firebase ID token. No service-account key is present.
-    std::wstring p = L"/v1/projects/" + std::wstring(PROJECT) + L"/databases/(default)/documents/registrations/" + g_uid + queryKey();
-    auto profile = https(L"firestore.googleapis.com", p, L"GET", {}, g_idToken);
-    if (profile.status != 200) return false;
-    g_employeeCode = widen(firestoreString(profile.body, "employeeCode"));
-    g_employeeName = widen(firestoreString(profile.body, "name"));
-    if (g_employeeName.empty()) g_employeeName = widen(firestoreString(profile.body, "employeeName"));
-    std::string status = firestoreString(profile.body, "status");
-    std::transform(status.begin(), status.end(), status.begin(), [](unsigned char c){ return static_cast<char>(tolower(c)); });
-    if (status != "approved" && status != "active" && status != "approved / active") return false;
-    return !g_employeeCode.empty();
+    auto uid=jsonString(r.body,"localId"), id=jsonString(r.body,"idToken"), refresh=jsonString(r.body,"refreshToken");
+    if(uid.empty() || id.empty() || refresh.empty()) return false;
+    g_uid=widen(uid); g_idToken=widen(id); g_refreshToken=widen(refresh);
+    return saveRefreshToken(g_refreshToken);
+}
+static bool submitRegistration(const std::wstring& name,const std::wstring& mobile) {
+    if(!ensureAnonymousSession()) return false;
+    g_employeeName=name;
+    g_employeeCode=L"PC-"+g_uid.substr(0,8);
+    std::string json="{\"fields\":{";
+    json += "\"uid\":{\"stringValue\":\""+jsonEscape(narrow(g_uid))+"\"},";
+    json += "\"name\":{\"stringValue\":\""+jsonEscape(narrow(name))+"\"},";
+    json += "\"mobile\":{\"stringValue\":\""+jsonEscape(narrow(mobile))+"\"},";
+    json += "\"computerName\":{\"stringValue\":\""+jsonEscape(computerName())+"\"},";
+    json += "\"deviceCode\":{\"stringValue\":\""+jsonEscape(narrow(g_employeeCode))+"\"},";
+    json += "\"status\":{\"stringValue\":\"pending\"},";
+    json += "\"noticeAccepted\":{\"booleanValue\":true}}}";
+    std::wstring path=L"/v1/projects/"+std::wstring(PROJECT)+L"/databases/(default)/documents/desktop_monitoring_registrations";
+    path+=L"?documentId="+g_uid+L"&key="+API_KEY;
+    auto r=https(L"firestore.googleapis.com",path,L"POST",json,g_idToken);
+    return (r.status>=200 && r.status<300) || r.status==409;
+}
+static std::string getRegistrationStatus() {
+    if(g_uid.empty() || g_idToken.empty()) return {};
+    std::wstring path=L"/v1/projects/"+std::wstring(PROJECT)+L"/databases/(default)/documents/desktop_monitoring_registrations/"+g_uid+queryKey();
+    auto r=https(L"firestore.googleapis.com",path,L"GET",{},g_idToken);
+    if(r.status!=200) return {};
+    std::string status=firestoreString(r.body,"status");
+    std::string name=firestoreString(r.body,"name");
+    if(!name.empty()) g_employeeName=widen(name);
+    std::string code=firestoreString(r.body,"deviceCode");
+    if(!code.empty()) g_employeeCode=widen(code);
+    std::transform(status.begin(),status.end(),status.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+    return status;
+}
+static void checkApproval() {
+    if(g_uid.empty() || g_idToken.empty()) return;
+    if(GetTickCount()-g_lastRefreshTick>45*60*1000 && !refreshIdToken()) {
+        setStatus(L"Connection unavailable. The program will retry automatically."); return;
+    }
+    std::string status=getRegistrationStatus();
+    if(status=="approved") {
+        g_approved=true;
+        KillTimer(g_window,APPROVAL_TIMER);
+        if(consentAccepted()) startMonitoring();
+        else setStatus(L"Approved. Monitoring will start after the notice is acknowledged.");
+    } else if(status=="rejected") {
+        g_approved=false; KillTimer(g_window,APPROVAL_TIMER);
+        setStatus(L"Registration was not approved. Please contact your administrator.");
+    } else if(status=="pending") {
+        setStatus(L"Registration submitted. Waiting for Admin approval...");
+    } else {
+        setStatus(L"Unable to check approval yet. Retrying automatically.");
+    }
 }
 static std::string isoNow() {
     SYSTEMTIME t{}; GetSystemTime(&t);
@@ -316,7 +348,7 @@ static void clearConsentAndStartup() {
 static void setStatus(const std::wstring& s) { if (g_status) SetWindowTextW(g_status, s.c_str()); }
 static void sampleAndUpload() {
     if (!g_monitoring) return;
-    if ((g_idToken.empty() || GetTickCount() - g_lastRefreshTick > 45 * 60 * 1000) && !refreshIdToken()) { g_monitoring = false; setStatus(L"Sign-in expired. Please sign in again."); return; }
+    if ((g_idToken.empty() || GetTickCount() - g_lastRefreshTick > 45 * 60 * 1000) && !refreshIdToken()) { g_monitoring = false; setStatus(L"Connection unavailable. Monitoring is paused until it reconnects."); return; }
     DWORD idle = idleSeconds(); bool isIdle = idle >= IDLE_THRESHOLD_SECONDS;
     std::string process = isIdle ? "" : foregroundProcess();
     std::string sampled = isoNow(), uid = narrow(g_uid), code = narrow(g_employeeCode);
@@ -345,63 +377,77 @@ static void sampleAndUpload() {
                  : L"Network unavailable or upload pending. Activity is encrypted locally and will retry.");
 }
 static void startMonitoring() {
-    if (g_refreshToken.empty() && g_idToken.empty()) { setStatus(L"Please sign in first."); return; }
-    g_monitoring = true; saveConsent(); registerStartup(); setStatus(L"Monitoring started. Sampling every 60 seconds.");
+    if (!g_approved || g_uid.empty() || g_idToken.empty()) { setStatus(L"Waiting for Admin approval. Monitoring has not started."); return; }
+    if (!consentAccepted()) { setStatus(L"Please acknowledge the monitoring notice first."); return; }
+    g_monitoring = true; registerStartup(); setStatus(L"Approved. Monitoring started; updates every 60 seconds.");
     sampleAndUpload(); SetTimer(g_window, SAMPLE_TIMER, SAMPLE_INTERVAL_MS, nullptr);
 }
 static void createControls(HWND w) {
     HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     auto label = [&](const wchar_t* t,int x,int y,int width,int height=22){ HWND h=CreateWindowW(L"STATIC",t,WS_CHILD|WS_VISIBLE,x,y,width,height,w,nullptr,nullptr,nullptr); SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE); return h; };
-    label(L"EXFIN OMS — Windows Activity Monitor",24,18,460,28);
-    label(L"Sign in with your existing employee account",24,58,420);
-    label(L"Employee email or Login ID",24,94,260); g_email=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,24,116,350,26,w,(HMENU)101,nullptr,nullptr);
-    label(L"Password (used only to sign in; not stored)",24,150,420); g_password=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL,24,172,350,26,w,(HMENU)102,nullptr,nullptr);
-    g_notice=CreateWindowW(L"BUTTON",L"I have read the employee monitoring notice and agree to start.",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,24,212,560,26,w,(HMENU)103,nullptr,nullptr);
-    label(L"Collected: foreground app process name, active/idle state and timestamps.",24,246,570,22);
-    label(L"Not collected: screenshots, keystrokes, passwords, clipboard, page contents or window titles.",24,268,650,22);
-    label(L"Idle after 5 minutes. Samples are sent every 60 seconds over HTTPS.",24,290,560,22);
-    CreateWindowW(L"BUTTON",L"Sign in",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,24,332,100,30,w,(HMENU)104,nullptr,nullptr);
-    g_start=CreateWindowW(L"BUTTON",L"Start monitoring",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,136,332,150,30,w,(HMENU)105,nullptr,nullptr);
-    g_stop=CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,298,332,90,30,w,(HMENU)106,nullptr,nullptr);
-    HWND exitButton=CreateWindowW(L"BUTTON",L"Exit",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,398,332,90,30,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
-    g_status=label(L"Not monitoring",24,378,600,28);
-    for(HWND h : {g_email,g_password,g_notice,g_start,g_stop}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
+    label(L"EXFIN OMS — Windows Activity Monitor",24,18,560,28);
+    label(L"Company computer registration — no employee sign-in or password required",24,55,620);
+    label(L"Employee name",24,90,260); g_name=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,24,112,420,27,w,(HMENU)101,nullptr,nullptr);
+    label(L"Mobile number",24,148,260); g_mobile=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,24,170,260,27,w,(HMENU)102,nullptr,nullptr);
+    g_notice=CreateWindowW(L"BUTTON",L"I have read the company computer monitoring notice.",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,24,210,560,26,w,(HMENU)103,nullptr,nullptr);
+    label(L"Collected: active/idle state, timestamps and foreground application name.",24,248,650,22);
+    label(L"Not collected: screenshots, keystrokes, passwords, clipboard, page contents or window titles.",24,270,670,22);
+    label(L"Idle after 5 minutes. Activity status is reported every 60 seconds.",24,292,620,22);
+    g_register=CreateWindowW(L"BUTTON",L"Register computer",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,24,330,160,32,w,(HMENU)104,nullptr,nullptr);
+    g_stop=CreateWindowW(L"BUTTON",L"Stop monitoring",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,198,330,150,32,w,(HMENU)106,nullptr,nullptr);
+    HWND exitButton=CreateWindowW(L"BUTTON",L"Close window",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,362,330,130,32,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
+    g_status=label(L"Not registered. Enter your name and mobile number.",24,382,660,36);
+    for(HWND h : {g_name,g_mobile,g_notice,g_register,g_stop}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
 }
 static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_CREATE) { g_window=w; createControls(w); return 0; }
     if (m == WM_COMMAND) {
         switch (LOWORD(wp)) {
         case 104: {
-            wchar_t email[256]{}, password[256]{};
-            GetWindowTextW(g_email,email,256); GetWindowTextW(g_password,password,256);
-            setStatus(L"Signing in and verifying employee account...");
-            bool ok = login(email,password); SecureZeroMemory(password,sizeof(password)); SetWindowTextW(g_password,L"");
-            if (ok) setStatus(L"Signed in as " + g_employeeCode + L". Read and acknowledge the notice to continue.");
-            else setStatus(L"Sign-in failed or employee account is not approved. Check details and try again.");
+            wchar_t name[256]{}, mobile[64]{};
+            GetWindowTextW(g_name,name,256); GetWindowTextW(g_mobile,mobile,64);
+            std::wstring cleanMobile;
+            for(wchar_t ch:std::wstring(mobile)) if(iswdigit(ch)) cleanMobile+=ch;
+            if(wcslen(name)<2 || cleanMobile.size()<10 || cleanMobile.size()>15) {
+                setStatus(L"Enter your full name and a valid mobile number."); return 0;
+            }
+            if(SendMessageW(g_notice,BM_GETCHECK,0,0)!=BST_CHECKED) {
+                setStatus(L"Please read and acknowledge the monitoring notice."); return 0;
+            }
+            setStatus(L"Submitting registration securely...");
+            if(submitRegistration(name,cleanMobile)) {
+                saveConsent(); registerStartup();
+                ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_register,SW_HIDE);
+                setStatus(L"Registration submitted. Waiting for Admin approval...");
+                SetTimer(w,APPROVAL_TIMER,30000,nullptr);
+                checkApproval();
+            } else setStatus(L"Registration could not be submitted. Check internet access and try again.");
             return 0;
         }
-        case 105:
-            if (SendMessageW(g_notice,BM_GETCHECK,0,0) != BST_CHECKED) { setStatus(L"Please acknowledge the employee notice first."); return 0; }
-            if (g_refreshToken.empty() && g_idToken.empty()) { setStatus(L"Please sign in first."); return 0; }
-            startMonitoring(); return 0;
         case 106:
-            g_monitoring=false; KillTimer(w,SAMPLE_TIMER); clearConsentAndStartup(); setStatus(L"Monitoring stopped. Automatic start at next Windows login is disabled."); return 0;
-        case 107: DestroyWindow(w); return 0;
+            g_monitoring=false; KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); clearConsentAndStartup();
+            setStatus(L"Monitoring stopped. Automatic start at next Windows login is disabled."); return 0;
+        case 107: ShowWindow(w,SW_HIDE); return 0;
         }
     }
     if (m == WM_TIMER && wp == SAMPLE_TIMER) { sampleAndUpload(); return 0; }
+    if (m == WM_TIMER && wp == APPROVAL_TIMER) { checkApproval(); return 0; }
     if (m == WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
-    if (m == WM_DESTROY) { KillTimer(w,SAMPLE_TIMER); PostQuitMessage(0); return 0; }
+    if (m == WM_DESTROY) { KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
     return DefWindowProcW(w,m,wp,lp);
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     g_dataDir=appFolder(); g_refreshToken=loadRefreshToken();
     WNDCLASSW wc{}; wc.lpfnWndProc=wndProc; wc.hInstance=instance; wc.lpszClassName=L"EXFINOMSDesktopAgent"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW); wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
     RegisterClassW(&wc);
-    HWND w=CreateWindowW(wc.lpszClassName,L"EXFIN OMS Windows Monitor",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,490,nullptr,nullptr,instance,nullptr);
+    HWND w=CreateWindowW(wc.lpszClassName,L"EXFIN OMS Windows Monitor",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,470,nullptr,nullptr,instance,nullptr);
     if (!w) return 1;
-    ShowWindow(w,show); UpdateWindow(w);
-    if (!g_refreshToken.empty() && refreshIdToken()) { if (consentAccepted()) { SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0); startMonitoring(); } else setStatus(L"Saved secure sign-in found. Review the notice and start monitoring."); }
+    ShowWindow(w,SW_SHOW); UpdateWindow(w);
+    if(!g_refreshToken.empty() && refreshIdToken()) {
+        if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
+        checkApproval();
+        SetTimer(w,APPROVAL_TIMER,30000,nullptr);
+    }
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     return 0;
 }
