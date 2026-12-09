@@ -292,7 +292,8 @@ static void createControls(HWND w) {
     label(L"Idle after 5 minutes. Samples are sent every 60 seconds over HTTPS.",24,290,560,22);
     CreateWindowW(L"BUTTON",L"Sign in",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,24,332,100,30,w,(HMENU)104,nullptr,nullptr);
     g_start=CreateWindowW(L"BUTTON",L"Start monitoring",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,136,332,150,30,w,(HMENU)105,nullptr,nullptr);
-    g_stop=CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,298,332,90,30,w,(HMENU)106,nullptr,nullptr);\n    HWND exitButton=CreateWindowW(L"BUTTON",L"Exit",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,398,332,90,30,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
+    g_stop=CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,298,332,90,30,w,(HMENU)106,nullptr,nullptr);
+    HWND exitButton=CreateWindowW(L"BUTTON",L"Exit",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,398,332,90,30,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
     g_status=label(L"Not monitoring",24,378,600,28);
     for(HWND h : {g_email,g_password,g_notice,g_start,g_stop}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
 }
