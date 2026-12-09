@@ -447,7 +447,7 @@ static std::string processNameForWindow(HWND window) {
             UINT32 appIdLength = 0;
             LONG status = getAppId(process, &appIdLength, nullptr);
             if (status == ERROR_INSUFFICIENT_BUFFER && appIdLength > 1 && appIdLength < 2048) {
-                std::wstring appId(appIdLength, L'\\0');
+                std::wstring appId(appIdLength, L'\0');
                 if (getAppId(process, &appIdLength, appId.data()) == ERROR_SUCCESS) {
                     appId.resize(wcsnlen_s(appId.c_str(), appId.size()));
                     std::wstring lowerId = lowerProcessName(appId);
