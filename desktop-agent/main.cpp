@@ -689,9 +689,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     checkForAgentUpdate();
     if(!g_refreshToken.empty() && refreshIdToken()) {
         if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
-        recoverPreviousSession();
         checkApproval();
         g_approvalKnownAtStartup=g_approved;
+        recoverPreviousSession();
         SetTimer(w,APPROVAL_TIMER,30000,nullptr);
     }
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
