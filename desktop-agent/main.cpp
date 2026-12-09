@@ -346,6 +346,12 @@ static void checkApproval() {
     if(!status.empty()) { ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_register,SW_HIDE); }
     if(status=="approved") {
         g_approved=true;
+        recoverPreviousSession();
+        if(!g_sessionId.empty()) {
+            setStatus(L"Reconnecting to close the previous Windows session before starting a new one...");
+            SetTimer(g_window,APPROVAL_TIMER,30000,nullptr);
+            return;
+        }
         KillTimer(g_window,APPROVAL_TIMER);
         if(consentAccepted()) showWorkLocationPrompt();
         else setStatus(L"Approved. Monitoring will start after the notice is acknowledged.");
@@ -566,7 +572,8 @@ static void recoverPreviousSession() {
         g_lastHeartbeatTicks=std::stoull(heartbeatTicksText);
     } catch(...) { clearSessionState(); return; }
     ULONGLONG duration=g_lastHeartbeatTicks>g_sessionStartTicks ? (g_lastHeartbeatTicks-g_sessionStartTicks)/10000000ULL : 0;
-    if(updateSession("interrupted",g_lastHeartbeat,g_lastHeartbeat,duration,L"PATCH")) clearSessionState();
+    if(!updateSession("interrupted",g_lastHeartbeat,g_lastHeartbeat,duration,L"PATCH")) return;
+    clearSessionState();
     g_sessionId.clear(); g_workLocation.clear(); g_sessionStart.clear();
     g_sessionStartTicks=0; g_lastHeartbeatTicks=0; g_lastHeartbeat.clear();
 }
@@ -694,7 +701,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
         if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
         checkApproval();
         g_approvalKnownAtStartup=g_approved;
-        recoverPreviousSession();
         SetTimer(w,APPROVAL_TIMER,30000,nullptr);
     }
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
