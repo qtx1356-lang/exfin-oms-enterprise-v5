@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <ctime>
 #include <cstdint>
+#include <cctype>
+#include <cstdio>
+#include <objbase.h>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
@@ -31,15 +34,15 @@ static std::wstring g_dataDir;
 static std::wstring widen(const std::string& s) {
     if (s.empty()) return {};
     int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring out(n ? n - 1 : 0, L'\0');
-    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
+    std::wstring out(n ? n : 0, L'\0');
+    if (n > 1) { MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n); out.resize(n - 1); }
     return out;
 }
 static std::string narrow(const std::wstring& s) {
     if (s.empty()) return {};
     int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string out(n ? n - 1 : 0, '\0');
-    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, out.data(), n, nullptr, nullptr);
+    std::string out(n ? n : 0, '\0');
+    if (n > 1) { WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, out.data(), n, nullptr, nullptr); out.resize(n - 1); }
     return out;
 }
 static std::string jsonEscape(const std::string& s) {
@@ -64,6 +67,16 @@ static std::string jsonString(const std::string& json, const std::string& key) {
         else if (c == '"') break;
         else out += c;
     }
+    return out;
+}
+static std::string firestoreString(const std::string& json, const std::string& key) {
+    std::string needle = "\\"" + key + "\\"";
+    size_t p = json.find(needle); if (p == std::string::npos) return {};
+    p = json.find("\\"stringValue\\"", p + needle.size()); if (p == std::string::npos) return {};
+    p = json.find(':', p); if (p == std::string::npos) return {};
+    p = json.find('"', p + 1); if (p == std::string::npos) return {};
+    std::string out; bool esc = false;
+    for (++p; p < json.size(); ++p) { char ch=json[p]; if (esc) { out += ch == 'n' ? '\\n' : ch; esc=false; } else if (ch=='\\\\') esc=true; else if (ch=='"') break; else out += ch; }
     return out;
 }
 static std::wstring appFolder() {
@@ -147,9 +160,10 @@ static bool login(const std::wstring& email, const std::wstring& password) {
     std::wstring p = L"/v1/projects/" + std::wstring(PROJECT) + L"/databases/(default)/documents/registrations/" + g_uid + queryKey();
     auto profile = https(L"firestore.googleapis.com", p, L"GET", {}, g_idToken);
     if (profile.status != 200) return false;
-    g_employeeCode = widen(jsonString(profile.body, "employeeCode"));
-    g_employeeName = widen(jsonString(profile.body, "name"));
-    std::string status = jsonString(profile.body, "status");
+    g_employeeCode = widen(firestoreString(profile.body, "employeeCode"));
+    g_employeeName = widen(firestoreString(profile.body, "name"));
+    if (g_employeeName.empty()) g_employeeName = widen(firestoreString(profile.body, "employeeName"));
+    std::string status = firestoreString(profile.body, "status");
     std::transform(status.begin(), status.end(), status.begin(), [](unsigned char c){ return static_cast<char>(tolower(c)); });
     if (status != "approved" && status != "active" && status != "approved / active") return false;
     return !g_employeeCode.empty();
