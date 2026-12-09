@@ -252,7 +252,7 @@ static void checkForAgentUpdate() {
     unsigned long a=0,b=0,d=0,ca=0,cb=0,cd=0;
     if(!parseVersion(version,a,b,d) || !parseVersion(narrow(AGENT_VERSION),ca,cb,cd)) return;
     if(a<ca || (a==ca && b<cb) || (a==ca && b==cb && d<=cd)) return;
-    size_t assetPos=response.body.find("\"name\":\"EXFINOMS.exe\"");
+    size_t assetPos=response.body.find("\"EXFINOMS.exe\"");
     if(assetPos==std::string::npos) return;
     std::string url=jsonStringAt(response.body,"browser_download_url",assetPos);
     std::string releaseNotes=jsonString(response.body,"body");
