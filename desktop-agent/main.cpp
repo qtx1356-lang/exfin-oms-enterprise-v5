@@ -213,6 +213,7 @@ static void checkApproval() {
         setStatus(L"Connection unavailable. The program will retry automatically."); return;
     }
     std::string status=getRegistrationStatus();
+    if(!status.empty()) { ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_register,SW_HIDE); }
     if(status=="approved") {
         g_approved=true;
         KillTimer(g_window,APPROVAL_TIMER);
@@ -446,6 +447,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     HWND w=CreateWindowW(wc.lpszClassName,L"EXFIN OMS Windows Monitor",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,470,nullptr,nullptr,instance,nullptr);
     if (!w) return 1;
     ShowWindow(w,SW_SHOW); UpdateWindow(w);
+    registerStartup(); // Show the registration/monitoring window at each Windows user sign-in.
     if(!g_refreshToken.empty() && refreshIdToken()) {
         if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
         checkApproval();
