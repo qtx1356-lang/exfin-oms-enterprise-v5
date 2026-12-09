@@ -10,6 +10,7 @@
 #include <ctime>
 #include <cstdint>
 #include <cctype>
+#include <cwctype>
 #include <cstdio>
 #include <objbase.h>
 
