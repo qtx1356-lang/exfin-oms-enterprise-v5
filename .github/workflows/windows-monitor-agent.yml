@@ -1,0 +1,27 @@
+name: Build EXFIN Windows Monitor
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/native-windows-monitoring-agent]
+    paths:
+      - 'desktop-agent/**'
+      - '.github/workflows/windows-monitor-agent.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S desktop-agent -B build-agent -A x64
+      - name: Build small native Windows executable
+        run: cmake --build build-agent --config Release
+      - name: Report executable size
+        shell: pwsh
+        run: |
+          $exe = Get-Item "build-agent/Release/EXFINOMS.exe"
+          Write-Host "EXFINOMS.exe size: $($exe.Length) bytes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exfin-oms-windows-monitor-x64
+          path: build-agent/Release/EXFINOMS.exe
+          if-no-files-found: error
