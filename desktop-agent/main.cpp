@@ -153,51 +153,7 @@ static bool downloadHttpsFile(const std::wstring& url,const std::wstring& destin
     if(request) WinHttpCloseHandle(request); if(connect) WinHttpCloseHandle(connect); WinHttpCloseHandle(session);
     return ok;
 }
-static void checkForAgentUpdate() {
-    auto response=https(L"api.github.com",L"/repos/qtx1356-lang/exfin-oms-enterprise-v5/releases/latest",L"GET",{});
-    if(response.status!=200) return;
-    std::string tag=jsonString(response.body,"tag_name");
-    const std::string prefix="windows-agent-v";
-    if(tag.rfind(prefix,0)!=0) return;
-    std::string version=tag.substr(prefix.size());
-    unsigned long a=0,b=0,d=0,ca=0,cb=0,cd=0;
-    if(!parseVersion(version,a,b,d) || !parseVersion(narrow(AGENT_VERSION),ca,cb,cd)) return;
-    if(a<ca || (a==ca && b<cb) || (a==ca && b==cb && d<=cd)) return;
-    size_t assetPos=response.body.find("\"name\":\"EXFINOMS.exe\"");
-    if(assetPos==std::string::npos) return;
-    std::string url=jsonStringAt(response.body,"browser_download_url",assetPos);
-    std::string releaseNotes=jsonString(response.body,"body");
-    size_t hashPos=releaseNotes.find("SHA256:");
-    if(url.empty() || hashPos==std::string::npos) return;
-    std::string expected=releaseNotes.substr(hashPos+7);
-    while(!expected.empty() && (expected.front()==' ' || expected.front()=='\r' || expected.front()=='\n')) expected.erase(expected.begin());
-    while(!expected.empty() && (expected.back()==' ' || expected.back()=='\r' || expected.back()=='\n')) expected.pop_back();
-    if(expected.size()!=64) return;
-    std::wstring prompt=L\"A new EXFIN OMS Windows Monitor version \"+widen(version)+L\" is available. Install it now?\";
-    if(MessageBoxW(g_window,prompt.c_str(),L\"Windows monitor update\",MB_ICONINFORMATION|MB_YESNO|MB_DEFBUTTON1)!=IDYES) return;
-    std::wstring downloaded=appFolder()+L\"\\\\EXFINOMS-update.exe\";
-    if(!downloadHttpsFile(widen(url),downloaded)) { MessageBoxW(g_window,L\"The update could not be downloaded. Please try again later.\",L\"Update failed\",MB_ICONWARNING|MB_OK); return; }
-    std::string actual=sha256File(downloaded);
-    std::transform(actual.begin(),actual.end(),actual.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
-    std::transform(expected.begin(),expected.end(),expected.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
-    if(actual.empty() || actual!=expected) {
-        DeleteFileW(downloaded.c_str());
-        MessageBoxW(g_window,L\"The downloaded update failed its SHA-256 integrity check and was not installed.\",L\"Update verification failed\",MB_ICONERROR|MB_OK); return;
-    }
-    wchar_t current[MAX_PATH]{}; GetModuleFileNameW(nullptr,current,MAX_PATH);
-    std::wstring script=appFolder()+L\"\\\\apply-update.cmd\";
-    std::wofstream out(script,std::ios::binary|std::ios::trunc);
-    if(!out) return;
-    out<<L\"@echo off\\r\\n\"<<L\"ping 127.0.0.1 -n 4 > nul\\r\\n\"
-       <<L\"copy /Y \\\"\"<<downloaded<<L\"\\\" \\\"\"<<current<<L\"\\\" > nul\\r\\n\"
-       <<L\"if errorlevel 1 exit /b 1\\r\\nstart \\\"\\\" \\\"\"<<current<<L\"\\\"\\r\\n\";
-    out.close();
-    std::wstring command=L\"/c \\\"\\\"\"+script+L\"\\\"\\\"\";
-    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
-    if(CreateProcessW(L\"C:\\\\Windows\\\\System32\\\\cmd.exe\",command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)) {
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess); ExitProcess(0);
-    }
-}
+
 static std::string firestoreString(const std::string& json, const std::string& key) {
     std::string needle = std::string(1, '"') + key + std::string(1, '"');
     size_t p = json.find(needle); if (p == std::string::npos) return {};
@@ -277,6 +233,51 @@ static HttpResult https(const wchar_t* host, const std::wstring& path, const wch
         WinHttpCloseHandle(req);
     }
     WinHttpCloseHandle(connect); WinHttpCloseHandle(session); return result;
+}
+static void checkForAgentUpdate() {
+    auto response=https(L"api.github.com",L"/repos/qtx1356-lang/exfin-oms-enterprise-v5/releases/latest",L"GET",{});
+    if(response.status!=200) return;
+    std::string tag=jsonString(response.body,"tag_name");
+    const std::string prefix="windows-agent-v";
+    if(tag.rfind(prefix,0)!=0) return;
+    std::string version=tag.substr(prefix.size());
+    unsigned long a=0,b=0,d=0,ca=0,cb=0,cd=0;
+    if(!parseVersion(version,a,b,d) || !parseVersion(narrow(AGENT_VERSION),ca,cb,cd)) return;
+    if(a<ca || (a==ca && b<cb) || (a==ca && b==cb && d<=cd)) return;
+    size_t assetPos=response.body.find("\"name\":\"EXFINOMS.exe\"");
+    if(assetPos==std::string::npos) return;
+    std::string url=jsonStringAt(response.body,"browser_download_url",assetPos);
+    std::string releaseNotes=jsonString(response.body,"body");
+    size_t hashPos=releaseNotes.find("SHA256:");
+    if(url.empty() || hashPos==std::string::npos) return;
+    std::string expected=releaseNotes.substr(hashPos+7);
+    while(!expected.empty() && (expected.front()==' ' || expected.front()=='\r' || expected.front()=='\n')) expected.erase(expected.begin());
+    while(!expected.empty() && (expected.back()==' ' || expected.back()=='\r' || expected.back()=='\n')) expected.pop_back();
+    if(expected.size()!=64) return;
+    std::wstring prompt=L"A new EXFIN OMS Windows Monitor version "+widen(version)+L" is available. Install it now?";
+    if(MessageBoxW(g_window,prompt.c_str(),L"Windows monitor update",MB_ICONINFORMATION|MB_YESNO|MB_DEFBUTTON1)!=IDYES) return;
+    std::wstring downloaded=appFolder()+L"\\EXFINOMS-update.exe";
+    if(!downloadHttpsFile(widen(url),downloaded)) { MessageBoxW(g_window,L"The update could not be downloaded. Please try again later.",L"Update failed",MB_ICONWARNING|MB_OK); return; }
+    std::string actual=sha256File(downloaded);
+    std::transform(actual.begin(),actual.end(),actual.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+    std::transform(expected.begin(),expected.end(),expected.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+    if(actual.empty() || actual!=expected) {
+        DeleteFileW(downloaded.c_str());
+        MessageBoxW(g_window,L"The downloaded update failed its SHA-256 integrity check and was not installed.",L"Update verification failed",MB_ICONERROR|MB_OK); return;
+    }
+    wchar_t current[MAX_PATH]{}; GetModuleFileNameW(nullptr,current,MAX_PATH);
+    std::wstring script=appFolder()+L"\\apply-update.cmd";
+    std::wofstream out(script,std::ios::binary|std::ios::trunc);
+    if(!out) return;
+    out<<L"@echo off\r\n"<<L"ping 127.0.0.1 -n 4 > nul\r\n"
+       <<L"copy /Y \""<<downloaded<<L"\" \""<<current<<L"\" > nul\r\n"
+       <<L"if errorlevel 1 exit /b 1\r\nstart \"\" \""<<current<<L"\"\r\n";
+    out.close();
+    std::wstring command=L"/c \"\""+script+L"\"\"";
+    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+    if(CreateProcessW(L"C:\\Windows\\System32\\cmd.exe",command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)) {
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess); ExitProcess(0);
+    }
 }
 static std::wstring queryKey() { return L"?key=" + std::wstring(API_KEY); }
 static bool refreshIdToken() {
