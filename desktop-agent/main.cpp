@@ -314,7 +314,8 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             if (g_refreshToken.empty() && g_idToken.empty()) { setStatus(L"Please sign in first."); return 0; }
             startMonitoring(); return 0;
         case 106:
-            g_monitoring=false; KillTimer(w,SAMPLE_TIMER); setStatus(L"Monitoring stopped on this computer."); return 0;
+            g_monitoring=false; KillTimer(w,SAMPLE_TIMER); clearConsentAndStartup(); setStatus(L"Monitoring stopped. Automatic start at next Windows login is disabled."); return 0;
+        case 107: DestroyWindow(w); return 0;
         }
     }
     if (m == WM_TIMER && wp == SAMPLE_TIMER) { sampleAndUpload(); return 0; }
