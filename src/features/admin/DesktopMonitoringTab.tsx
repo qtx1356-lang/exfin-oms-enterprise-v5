@@ -72,6 +72,7 @@ export const DesktopMonitoringTab: React.FC = () => {
     const last = asDate(d.lastSeenAt);
     return d.status === 'online' && !!last && Date.now() - last.getTime() < 3 * 60 * 1000;
   }).length, [devices]);
+  const isDeviceOnline = (d: Device) => { const last = asDate(d.lastSeenAt); return d.status === 'online' && !!last && Date.now() - last.getTime() < 3 * 60 * 1000; };
   const activeSamples = events.filter(e => e.state === 'active').length;
   const idleSamples = events.filter(e => e.state === 'idle').length;
 
@@ -120,7 +121,7 @@ export const DesktopMonitoringTab: React.FC = () => {
                 <td className="p-3"><div className="font-semibold">{d.employeeName || 'Employee'}</div><div className="text-xs text-purple-200/60">{d.employeeCode || d.uid}</div></td>
                 <td className="p-3">{d.computerName || '—'}</td><td className="p-3">{d.agentVersion || '—'}</td>
                 <td className="p-3">{formatTime(d.lastSeenAt)}</td>
-                <td className="p-3"><span className={`rounded-full px-2 py-1 text-xs ${d.status === 'online' ? 'bg-emerald-400/15 text-emerald-300' : 'bg-slate-400/15 text-slate-300'}`}>{d.status || 'unknown'}</span></td>
+                <td className="p-3"><span className={`rounded-full px-2 py-1 text-xs ${isDeviceOnline(d) ? 'bg-emerald-400/15 text-emerald-300' : 'bg-slate-400/15 text-slate-300'}`}>{isDeviceOnline(d) ? 'online' : 'offline'}</span></td>
               </tr>)}
               {!loading && devices.length === 0 && <tr><td colSpan={5} className="p-8 text-center text-purple-200/60">No Windows agents have reported yet.</td></tr>}
             </tbody>
