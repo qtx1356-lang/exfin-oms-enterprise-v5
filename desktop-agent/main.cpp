@@ -23,7 +23,10 @@
 // Firebase web API key is public client configuration, not a privileged secret.
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
-static const wchar_t* AGENT_VERSION = L"0.2.0";
+#ifndef EXFIN_AGENT_VERSION
+#define EXFIN_AGENT_VERSION L"0.2.0"
+#endif
+static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
 static const UINT SAMPLE_INTERVAL_MS = 60000;
 static const DWORD IDLE_THRESHOLD_SECONDS = 300;
