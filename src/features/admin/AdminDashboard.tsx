@@ -1754,7 +1754,7 @@ export const AdminDashboard: React.FC = () => {
     {
       title: 'MONITORING',
       items: [
-        { id: 'desktopMonitoring' as AdminTab, label: 'Desktop Monitoring', icon: Activity, visible: isSuperAdmin() },
+        { id: 'desktopMonitoring' as AdminTab, label: 'Desktop Monitoring', icon: Activity, visible: isAdmin() || isSuperAdmin() },
       ],
     },
     {
@@ -2303,8 +2303,8 @@ export const AdminDashboard: React.FC = () => {
         {/* DAILY ADMIN REPORT TAB (SUPER-ADMIN ONLY) */}
         {activeTab === 'dailyReport' && isSuperAdmin() && <DailyAdminReportTab />}
 
-        {/* DESKTOP MONITORING TAB (SUPER-ADMIN ONLY) */}
-        {activeTab === 'desktopMonitoring' && isSuperAdmin() && (
+        {/* DESKTOP MONITORING TAB (ADMIN AND SUPER-ADMIN) */}
+        {activeTab === 'desktopMonitoring' && (isAdmin() || isSuperAdmin()) && (
           <Card className="p-6 bg-[#250F4C] border border-purple-500/20 space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-400/25 flex items-center justify-center">
