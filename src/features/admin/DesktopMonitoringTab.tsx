@@ -13,6 +13,11 @@ type EventRow = {
   uid: string; employeeCode?: string; sampledAt?: any; state?: 'active' | 'idle';
   idleSeconds?: number; foregroundProcess?: string; computerName?: string;
 };
+type WorkSession = {
+  uid: string; employeeCode?: string; employeeName?: string; computerName?: string;
+  location?: 'office' | 'work_from_home'; status?: string; startAt?: any; endAt?: any;
+  lastHeartbeatAt?: any; durationSeconds?: number;
+};
 const asDate = (value: any): Date | null => {
   if (!value) return null;
   if (typeof value.toDate === 'function') return value.toDate();
@@ -27,6 +32,7 @@ const formatTime = (value: any) => {
 export const DesktopMonitoringTab: React.FC = () => {
   const [devices, setDevices] = useState<Device[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
+  const [sessions, setSessions] = useState<WorkSession[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [reviewing, setReviewing] = useState('');
   const [loading, setLoading] = useState(true);
@@ -43,8 +49,9 @@ export const DesktopMonitoringTab: React.FC = () => {
     let devicesReady = false;
     let eventsReady = false;
     let registrationsReady = false;
+    let sessionsReady = false;
     const finishLoading = () => {
-      if (devicesReady && eventsReady && registrationsReady) {
+      if (devicesReady && eventsReady && registrationsReady && sessionsReady) {
         setLoading(false);
         setLastRefresh(new Date());
       }
@@ -77,7 +84,17 @@ export const DesktopMonitoringTab: React.FC = () => {
       },
       err => { setError(err.message || 'Unable to read desktop activity. Check Firestore rules.'); eventsReady = true; finishLoading(); }
     );
-    return () => { stopDevices(); stopEvents(); stopRegistrations(); };
+    const stopSessions = onSnapshot(
+      query(collection(activeDb, 'desktop_monitoring_sessions'), orderBy('startAt', 'desc'), limit(1000)),
+      snapshot => {
+        setSessions(snapshot.docs.map(item => item.data() as WorkSession));
+        sessionsReady = true;
+        setError('');
+        finishLoading();
+      },
+      err => { setError(err.message || 'Unable to read Windows work sessions. Check Firestore rules.'); sessionsReady = true; finishLoading(); }
+    );
+    return () => { stopDevices(); stopEvents(); stopRegistrations(); stopSessions(); };
   }, []);
 
   const activeDevices = useMemo(() => devices.filter(d => {
@@ -97,13 +114,35 @@ export const DesktopMonitoringTab: React.FC = () => {
   const pendingRegistrations = registrations.filter(r => (r.status || '').toLowerCase() === 'pending');
   const activeSamples = events.filter(e => e.state === 'active').length;
   const idleSamples = events.filter(e => e.state === 'idle').length;
+  const employeeSessionTotals = useMemo(() => {
+    const totals = new Map<string, { uid: string; employeeCode: string; employeeName: string; office: number; wfh: number; total: number }>();
+    sessions.forEach(session => {
+      const key = session.uid;
+      const row = totals.get(key) || {
+        uid: key, employeeCode: session.employeeCode || key,
+        employeeName: session.employeeName || 'Employee', office: 0, wfh: 0, total: 0
+      };
+      const seconds = Math.max(0, Number(session.durationSeconds || 0));
+      if (session.location === 'office') row.office += seconds;
+      if (session.location === 'work_from_home') row.wfh += seconds;
+      row.total += seconds;
+      totals.set(key, row);
+    });
+    return Array.from(totals.values()).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
+  }, [sessions]);
+  const formatDuration = (seconds: number) => {
+    const totalMinutes = Math.floor(Math.max(0, seconds) / 60);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return `${hours}h ${minutes.toString().padStart(2, '0')}m`;
+  };
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-white">EXFIN Windows Monitor</h2>
-          <p className="text-sm text-purple-200/70">Employee registration approvals, device health and active/idle summaries.</p><p className="mt-1 text-xs text-amber-200/80">The Windows agent is in validation; a public installer is not published yet.</p>
+          <p className="text-sm text-purple-200/70">Employee registration approvals, device health and startup-to-shutdown work session reports.</p><p className="mt-1 text-xs text-amber-200/80">The Windows agent is in validation; a public installer is not published yet.</p>
         </div>
         <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/actions/workflows/windows-monitor-agent.yml"
           target="_blank" rel="noreferrer"
@@ -153,6 +192,45 @@ export const DesktopMonitoringTab: React.FC = () => {
         </div>
       </Card>
 
+      <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
+        <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Work hours by employee</div>
+        <p className="px-4 pb-3 text-xs text-purple-200/60">Each session is counted continuously from confirmed startup location until Windows shutdown or the last reliable heartbeat after an unexpected power loss. Idle time is included.</p>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left text-sm">
+            <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Office hours</th><th className="p-3">Work From Home</th><th className="p-3">Total work hours</th><th className="p-3">Sessions</th></tr></thead>
+            <tbody className="divide-y divide-purple-400/10 text-purple-50">
+              {employeeSessionTotals.map(row => {
+                const count = sessions.filter(s => s.uid === row.uid).length;
+                return <tr key={row.uid}>
+                  <td className="p-3"><div className="font-semibold">{row.employeeName}</div><div className="text-xs text-purple-200/60">{row.employeeCode}</div></td>
+                  <td className="p-3">{formatDuration(row.office)}</td><td className="p-3">{formatDuration(row.wfh)}</td>
+                  <td className="p-3 font-semibold text-emerald-300">{formatDuration(row.total)}</td><td className="p-3">{count}</td>
+                </tr>;
+              })}
+              {!loading && employeeSessionTotals.length === 0 && <tr><td colSpan={5} className="p-6 text-center text-purple-200/60">Work-hour totals will appear after the first confirmed Windows session.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
+        <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Recent work sessions</div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] text-left text-sm">
+            <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Location</th><th className="p-3">Started</th><th className="p-3">Ended / Last heartbeat</th><th className="p-3">Duration</th><th className="p-3">Status</th></tr></thead>
+            <tbody className="divide-y divide-purple-400/10 text-purple-50">
+              {sessions.slice(0, 100).map((session, i) => <tr key={`${session.uid}-${formatTime(session.startAt)}-${i}`}>
+                <td className="p-3">{session.employeeName || session.employeeCode || session.uid}</td>
+                <td className="p-3">{session.location === 'office' ? 'Office' : session.location === 'work_from_home' ? 'Work From Home' : '—'}</td>
+                <td className="p-3 whitespace-nowrap">{formatTime(session.startAt)}</td>
+                <td className="p-3 whitespace-nowrap">{formatTime(session.endAt || session.lastHeartbeatAt)}</td>
+                <td className="p-3">{formatDuration(Number(session.durationSeconds || 0))}</td>
+                <td className="p-3">{session.status || '—'}</td>
+              </tr>)}
+              {!loading && sessions.length === 0 && <tr><td colSpan={6} className="p-6 text-center text-purple-200/60">No work sessions recorded yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Card>
       <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
         <div className="flex items-center justify-between border-b border-purple-400/15 p-4">
           <div className="flex items-center gap-2 text-white font-semibold"><ShieldCheck size={17} className="text-cyan-300"/> Employee computers</div>
