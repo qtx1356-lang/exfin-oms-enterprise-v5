@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <wincrypt.h>
+#include <bcrypt.h>
+#include <winhttp.h>
 #include <string>
 #include <vector>
 #include <sstream>
@@ -22,7 +24,7 @@
 // Firebase web API key is public client configuration, not a privileged secret.
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
-static const wchar_t* AGENT_VERSION = L"0.1.0";
+static const wchar_t* AGENT_VERSION = L"0.2.0";
 static const UINT_PTR SAMPLE_TIMER = 1001;
 static const UINT SAMPLE_INTERVAL_MS = 60000;
 static const DWORD IDLE_THRESHOLD_SECONDS = 300;
@@ -84,6 +86,117 @@ static std::string jsonString(const std::string& json, const std::string& key) {
         else out += c;
     }
     return out;
+}
+static std::string jsonStringAt(const std::string& json, const std::string& key, size_t from) {
+    std::string needle="\"" + key + "\"";
+    size_t p=json.find(needle,from); if(p==std::string::npos) return {};
+    p=json.find(':',p+needle.size()); if(p==std::string::npos) return {};
+    p=json.find('"',p+1); if(p==std::string::npos) return {};
+    std::string out; bool esc=false;
+    for(++p;p<json.size();++p){char ch=json[p];if(esc){out+=ch=='n'?'\n':ch;esc=false;}else if(ch=='\\')esc=true;else if(ch=='"')break;else out+=ch;}
+    return out;
+}
+static bool parseVersion(const std::string& value, unsigned long& major, unsigned long& minor, unsigned long& patch) {
+    return sscanf_s(value.c_str(),"%lu.%lu.%lu",&major,&minor,&patch)==3;
+}
+static std::string sha256File(const std::wstring& path) {
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{}; if(!GetFileSizeEx(file,&size) || size.QuadPart<=0 || size.QuadPart>100*1024*1024){CloseHandle(file);return {};}
+    std::vector<BYTE> data(static_cast<size_t>(size.QuadPart)); DWORD got=0;
+    bool readOk=ReadFile(file,data.data(),static_cast<DWORD>(data.size()),&got,nullptr) && got==data.size(); CloseHandle(file);
+    if(!readOk) return {};
+    BCRYPT_ALG_HANDLE alg=nullptr; BCRYPT_HASH_HANDLE hash=nullptr; DWORD objectSize=0,hashSize=0,returned=0;
+    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) return {};
+    BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&objectSize),sizeof(objectSize),&returned,0);
+    BCryptGetProperty(alg,BCRYPT_HASH_LENGTH,reinterpret_cast<PUCHAR>(&hashSize),sizeof(hashSize),&returned,0);
+    std::vector<BYTE> object(objectSize),digest(hashSize);
+    bool ok=BCryptCreateHash(alg,&hash,object.data(),objectSize,nullptr,0,0)>=0
+        && BCryptHashData(hash,data.data(),static_cast<ULONG>(data.size()),0)>=0
+        && BCryptFinishHash(hash,digest.data(),hashSize,0)>=0;
+    if(hash) BCryptDestroyHash(hash); BCryptCloseAlgorithmProvider(alg,0);
+    if(!ok) return {};
+    static const char* hex="0123456789abcdef"; std::string out;
+    for(BYTE b:digest){out+=hex[b>>4];out+=hex[b&15];} return out;
+}
+static bool downloadHttpsFile(const std::wstring& url,const std::wstring& destination) {
+    URL_COMPONENTS parts{}; parts.dwStructSize=sizeof(parts);
+    parts.dwSchemeLength=static_cast<DWORD>(-1); parts.dwHostNameLength=static_cast<DWORD>(-1);
+    parts.dwUrlPathLength=static_cast<DWORD>(-1); parts.dwExtraInfoLength=static_cast<DWORD>(-1);
+    if(!WinHttpCrackUrl(url.c_str(),0,0,&parts) || parts.nScheme!=INTERNET_SCHEME_HTTPS) return false;
+    std::wstring host(parts.lpszHostName,parts.dwHostNameLength);
+    std::wstring path(parts.lpszUrlPath,parts.dwUrlPathLength);
+    if(parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo,parts.dwExtraInfoLength);
+    HINTERNET session=WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.2.0",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+    if(!session) return false;
+    WinHttpSetTimeouts(session,5000,5000,15000,30000);
+    HINTERNET connect=WinHttpConnect(session,host.c_str(),parts.nPort,0);
+    HINTERNET request=connect?WinHttpOpenRequest(connect,L"GET",path.c_str(),nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE):nullptr;
+    bool ok=false;
+    if(request && WinHttpSendRequest(request,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0) && WinHttpReceiveResponse(request,nullptr)) {
+        DWORD status=0,statusSize=sizeof(status);
+        WinHttpQueryHeaders(request,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&statusSize,WINHTTP_NO_HEADER_INDEX);
+        if(status==200) {
+            HANDLE out=CreateFileW(destination.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if(out!=INVALID_HANDLE_VALUE) {
+                ok=true; DWORD available=0;
+                while(WinHttpQueryDataAvailable(request,&available) && available) {
+                    std::vector<BYTE> buffer(available); DWORD gotBytes=0;
+                    if(!WinHttpReadData(request,buffer.data(),available,&gotBytes) || !gotBytes){ok=false;break;}
+                    DWORD written=0; if(!WriteFile(out,buffer.data(),gotBytes,&written,nullptr)||written!=gotBytes){ok=false;break;}
+                }
+                FlushFileBuffers(out); CloseHandle(out);
+                if(!ok) DeleteFileW(destination.c_str());
+            }
+        }
+    }
+    if(request) WinHttpCloseHandle(request); if(connect) WinHttpCloseHandle(connect); WinHttpCloseHandle(session);
+    return ok;
+}
+static void checkForAgentUpdate() {
+    auto response=https(L"api.github.com",L"/repos/qtx1356-lang/exfin-oms-enterprise-v5/releases/latest",L"GET",{});
+    if(response.status!=200) return;
+    std::string tag=jsonString(response.body,"tag_name");
+    const std::string prefix="windows-agent-v";
+    if(tag.rfind(prefix,0)!=0) return;
+    std::string version=tag.substr(prefix.size());
+    unsigned long a=0,b=0,d=0,ca=0,cb=0,cd=0;
+    if(!parseVersion(version,a,b,d) || !parseVersion(narrow(AGENT_VERSION),ca,cb,cd)) return;
+    if(a<ca || (a==ca && b<cb) || (a==ca && b==cb && d<=cd)) return;
+    size_t assetPos=response.body.find("\"name\":\"EXFINOMS.exe\"");
+    if(assetPos==std::string::npos) return;
+    std::string url=jsonStringAt(response.body,"browser_download_url",assetPos);
+    std::string releaseNotes=jsonString(response.body,"body");
+    size_t hashPos=releaseNotes.find("SHA256:");
+    if(url.empty() || hashPos==std::string::npos) return;
+    std::string expected=releaseNotes.substr(hashPos+7);
+    while(!expected.empty() && (expected.front()==' ' || expected.front()=='\r' || expected.front()=='\n')) expected.erase(expected.begin());
+    while(!expected.empty() && (expected.back()==' ' || expected.back()=='\r' || expected.back()=='\n')) expected.pop_back();
+    if(expected.size()!=64) return;
+    std::wstring prompt=L\"A new EXFIN OMS Windows Monitor version \"+widen(version)+L\" is available. Install it now?\";
+    if(MessageBoxW(g_window,prompt.c_str(),L\"Windows monitor update\",MB_ICONINFORMATION|MB_YESNO|MB_DEFBUTTON1)!=IDYES) return;
+    std::wstring downloaded=appFolder()+L\"\\\\EXFINOMS-update.exe\";
+    if(!downloadHttpsFile(widen(url),downloaded)) { MessageBoxW(g_window,L\"The update could not be downloaded. Please try again later.\",L\"Update failed\",MB_ICONWARNING|MB_OK); return; }
+    std::string actual=sha256File(downloaded);
+    std::transform(actual.begin(),actual.end(),actual.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+    std::transform(expected.begin(),expected.end(),expected.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+    if(actual.empty() || actual!=expected) {
+        DeleteFileW(downloaded.c_str());
+        MessageBoxW(g_window,L\"The downloaded update failed its SHA-256 integrity check and was not installed.\",L\"Update verification failed\",MB_ICONERROR|MB_OK); return;
+    }
+    wchar_t current[MAX_PATH]{}; GetModuleFileNameW(nullptr,current,MAX_PATH);
+    std::wstring script=appFolder()+L\"\\\\apply-update.cmd\";
+    std::wofstream out(script,std::ios::binary|std::ios::trunc);
+    if(!out) return;
+    out<<L\"@echo off\\r\\n\"<<L\"ping 127.0.0.1 -n 4 > nul\\r\\n\"
+       <<L\"copy /Y \\\"\"<<downloaded<<L\"\\\" \\\"\"<<current<<L\"\\\" > nul\\r\\n\"
+       <<L\"if errorlevel 1 exit /b 1\\r\\nstart \\\"\\\" \\\"\"<<current<<L\"\\\"\\r\\n\";
+    out.close();
+    std::wstring command=L\"/c \\\"\\\"\"+script+L\"\\\"\\\"\";
+    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+    if(CreateProcessW(L\"C:\\\\Windows\\\\System32\\\\cmd.exe\",command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)) {
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess); ExitProcess(0);
+    }
 }
 static std::string firestoreString(const std::string& json, const std::string& key) {
     std::string needle = std::string(1, '"') + key + std::string(1, '"');
@@ -559,6 +672,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     if (!w) return 1;
     ShowWindow(w,SW_SHOW); UpdateWindow(w);
     registerStartup(); // Show the registration/monitoring window at each Windows user sign-in.
+    checkForAgentUpdate();
     if(!g_refreshToken.empty() && refreshIdToken()) {
         if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
         recoverPreviousSession();
