@@ -80,11 +80,12 @@ export const DesktopMonitoringTab: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-white">EXFIN Windows Monitor</h2>
-          <p className="text-sm text-purple-200/70">Employee-visible desktop activity, device health and active/idle summaries.</p>
+          <p className="text-sm text-purple-200/70">Employee-visible desktop activity, device health and active/idle summaries.</p><p className="mt-1 text-xs text-amber-200/80">The Windows agent is in validation; a public installer is not published yet.</p>
         </div>
-        <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/releases/latest/download/EXFINOMS.exe"
-          className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400">
-          <Download size={16}/> Download Windows agent
+        <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/actions/workflows/windows-monitor-agent.yml"
+          target="_blank" rel="noreferrer"
+          className="inline-flex items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-4 py-2 text-sm font-semibold text-cyan-200 hover:bg-cyan-500/20">
+          <Download size={16}/> View Windows agent build
         </a>
       </div>
 
