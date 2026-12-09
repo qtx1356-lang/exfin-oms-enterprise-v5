@@ -35,6 +35,7 @@ static const UINT_PTR APPROVAL_TIMER = 1002;
 static void setStatus(const std::wstring& s);
 static bool consentAccepted();
 static void startMonitoring();
+static std::string computerName();
 static DWORD g_lastRefreshTick = 0;
 static std::wstring g_dataDir;
 
@@ -185,7 +186,8 @@ static bool submitRegistration(const std::wstring& name,const std::wstring& mobi
     json += "\"computerName\":{\"stringValue\":\""+jsonEscape(computerName())+"\"},";
     json += "\"deviceCode\":{\"stringValue\":\""+jsonEscape(narrow(g_employeeCode))+"\"},";
     json += "\"status\":{\"stringValue\":\"pending\"},";
-    json += "\"noticeAccepted\":{\"booleanValue\":true}}}";
+    json += "\"noticeAccepted\":{\"booleanValue\":true},";
+    json += "\"createdAt\":{\"timestampValue\":\""+isoNow()+"\"}}}";
     std::wstring path=L"/v1/projects/"+std::wstring(PROJECT)+L"/databases/(default)/documents/desktop_monitoring_registrations";
     path+=L"?documentId="+g_uid+L"&key="+API_KEY;
     auto r=https(L"firestore.googleapis.com",path,L"POST",json,g_idToken);
