@@ -70,13 +70,20 @@ static std::string jsonString(const std::string& json, const std::string& key) {
     return out;
 }
 static std::string firestoreString(const std::string& json, const std::string& key) {
-    std::string needle = "\\"" + key + "\\"";
+    std::string needle = std::string(1, '"') + key + std::string(1, '"');
     size_t p = json.find(needle); if (p == std::string::npos) return {};
-    p = json.find("\\"stringValue\\"", p + needle.size()); if (p == std::string::npos) return {};
+    std::string typedKey = std::string(1, '"') + "stringValue" + std::string(1, '"');
+    p = json.find(typedKey, p + needle.size()); if (p == std::string::npos) return {};
     p = json.find(':', p); if (p == std::string::npos) return {};
     p = json.find('"', p + 1); if (p == std::string::npos) return {};
     std::string out; bool esc = false;
-    for (++p; p < json.size(); ++p) { char ch=json[p]; if (esc) { out += ch == 'n' ? '\\n' : ch; esc=false; } else if (ch=='\\\\') esc=true; else if (ch=='"') break; else out += ch; }
+    for (++p; p < json.size(); ++p) {
+        char ch = json[p];
+        if (esc) { out += ch == 'n' ? '\n' : ch; esc = false; }
+        else if (ch == '\\') esc = true;
+        else if (ch == '"') break;
+        else out += ch;
+    }
     return out;
 }
 static std::wstring appFolder() {
