@@ -275,5 +275,108 @@ service cloud.firestore {
     }
 
 
+
+    // Desktop monitoring uses a dedicated anonymous Firebase identity per installed company computer.
+    // It cannot read or modify employee attendance, location or HR records.
+    function isDesktopAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admin_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.role in ['ADMIN', 'SUPER_ADMIN']
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.active != false;
+    }
+
+    function isDesktopAgent() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isApprovedDesktopDevice() {
+      return isDesktopAgent()
+        && exists(/databases/$(database)/documents/desktop_monitoring_registrations/$(request.auth.uid))
+        && get(/databases/$(database)/documents/desktop_monitoring_registrations/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    match /desktop_monitoring_registrations/{uid} {
+      allow create: if isDesktopAgent()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'mobile', 'computerName', 'deviceCode', 'status', 'noticeAccepted', 'createdAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.mobile is string
+        && request.resource.data.mobile.size() >= 10
+        && request.resource.data.computerName is string
+        && request.resource.data.deviceCode is string
+        && request.resource.data.status == 'pending'
+        && request.resource.data.noticeAccepted == true
+        && request.resource.data.createdAt is timestamp;
+      allow get: if isDesktopAdmin() || (isDesktopAgent() && request.auth.uid == uid);
+      allow list: if isDesktopAdmin();
+      allow update: if isDesktopAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt'])
+        && request.resource.data.status in ['approved', 'rejected'];
+      allow delete: if isSuperAdmin();
+    }
+
+    match /desktop_monitoring_devices/{uid} {
+      allow get: if isDesktopAdmin() || (isDesktopAgent() && request.auth.uid == uid && isApprovedDesktopDevice());
+      allow list: if isDesktopAdmin();
+      allow create, update: if isApprovedDesktopDevice()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'employeeName', 'computerName', 'agentVersion', 'status', 'lastSeenAt'])
+        && request.resource.data.employeeCode is string
+        && request.resource.data.computerName is string
+        && request.resource.data.agentVersion is string
+        && request.resource.data.status == 'online'
+        && request.resource.data.lastSeenAt is timestamp;
+      allow delete: if isSuperAdmin();
+    }
+
+    match /desktop_monitoring_events/{eventId} {
+      allow create: if isApprovedDesktopDevice()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'sampledAt', 'state', 'idleSeconds', 'foregroundProcess', 'computerName', 'agentVersion'])
+        && request.resource.data.employeeCode is string
+        && request.resource.data.sampledAt is timestamp
+        && request.resource.data.state in ['active', 'idle']
+        && request.resource.data.idleSeconds is int
+        && request.resource.data.foregroundProcess is string
+        && request.resource.data.computerName is string
+        && request.resource.data.agentVersion is string;
+      allow read: if isDesktopAdmin();
+      allow update, delete: if false;
+    }
+
+    // One document represents one continuous Windows startup-to-shutdown work session.
+    match /desktop_monitoring_sessions/{sessionId} {
+      allow create: if isApprovedDesktopDevice()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'employeeName', 'computerName', 'location', 'status', 'startAt', 'lastHeartbeatAt', 'durationSeconds'])
+        && request.resource.data.employeeCode is string
+        && request.resource.data.employeeName is string
+        && request.resource.data.computerName is string
+        && request.resource.data.location in ['office', 'work_from_home']
+        && request.resource.data.status == 'active'
+        && request.resource.data.startAt is timestamp
+        && request.resource.data.lastHeartbeatAt is timestamp
+        && request.resource.data.durationSeconds is int;
+      allow read: if isDesktopAdmin();
+      allow update: if isApprovedDesktopDevice()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.employeeCode == resource.data.employeeCode
+        && request.resource.data.employeeName == resource.data.employeeName
+        && request.resource.data.computerName == resource.data.computerName
+        && request.resource.data.location == resource.data.location
+        && request.resource.data.startAt == resource.data.startAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'lastHeartbeatAt', 'endAt', 'durationSeconds'])
+        && request.resource.data.status in ['active', 'completed', 'stopped', 'interrupted']
+        && request.resource.data.lastHeartbeatAt is timestamp
+        && request.resource.data.durationSeconds is int
+        && (!('endAt' in request.resource.data) || request.resource.data.endAt is timestamp);
+      allow delete: if false;
+    }
+
   }
 }
