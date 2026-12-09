@@ -6,12 +6,13 @@ A small native Win32 C++ program for company-provided Windows computers. It is s
 - The monitoring window opens at Windows sign-in; no employee email, Login ID or password is requested.
 - First launch asks for the employee's name and mobile number and displays the monitoring notice.
 - The request is submitted as pending. Monitoring remains disabled until an Admin or Super Admin approves it in **Admin → Monitoring → Desktop Monitoring**.
-- The agent checks approval automatically. After approval, monitoring starts and is enabled at later Windows sign-ins.
+- The agent checks approval automatically. After approval, each Windows startup opens a work-location prompt: Office or Work From Home. The employee confirms the selection before the session starts.
 - Stop disables monitoring and removes the automatic Windows startup entry.
 
 ## Monitoring behavior
-- Samples once per minute and marks the computer idle after 5 minutes without keyboard/mouse activity.
-- Sends active/idle state, timestamps, computer name and foreground application executable name over HTTPS.
+- Work hours are recorded as continuous startup-to-shutdown sessions. The employee's confirmed location (Office or Work From Home) is attached to the session. Idle time is included; the 5-minute idle state is a separate activity signal and does not reduce work-hour totals.
+- Each session is updated with a heartbeat every 60 seconds and closed at normal Windows shutdown. If Windows loses power or is forcibly stopped, the next startup closes the prior session at its last reliable heartbeat.
+- Sends session start/end/heartbeat timestamps, location, duration, computer name, and the existing active/idle state plus foreground application executable name over HTTPS.
 - Queues activity samples locally using Windows DPAPI encryption when the network is unavailable, then retries upload.
 - Does not collect screenshots, keystrokes, passwords, clipboard, browser page contents or window titles.
 
@@ -23,10 +24,11 @@ A small native Win32 C++ program for company-provided Windows computers. It is s
 - The executable is currently unsigned; review endpoint protection and code signing before broad distribution.
 
 ## Build and pilot
-GitHub Actions builds the x64 executable and publishes it as a workflow artifact. Before production use:
+GitHub Actions builds the x64 executable and publishes it as a workflow artifact. Pushing a tag named `windows-agent-vX.Y.Z` builds a versioned GitHub Release; the agent checks the latest release at startup, prompts the employee, downloads over HTTPS, verifies the release SHA-256, then replaces and restarts the executable. Before production use:
 1. Review and publish the additive desktop monitoring rules to Firebase project \`exfin-oms-production\`.
 2. Enable Firebase Anonymous Authentication in that project.
 3. Pilot registration, Admin approval/rejection, approval polling, activity upload, restart behavior, offline retry and Stop behavior on one company-owned Windows PC.
-4. Confirm Admin and Super Admin access and verify that no desktop monitoring changes affect Android, attendance, geofencing, updater, notifications, LiveKit or employee/admin portals.
+4. Pilot Office and Work From Home selection, startup-to-shutdown duration, normal shutdown closure, unexpected-power-loss recovery, admin totals and automatic update verification.
+5. Confirm Admin and Super Admin access and verify that no desktop monitoring changes affect Android, attendance, geofencing, Android updater, notifications, LiveKit or employee/admin portals.
 
 The existing Android app, package ID, attendance, 25-metre geofence, location system, updater, LiveKit and employee/admin portal behavior are intentionally untouched.
