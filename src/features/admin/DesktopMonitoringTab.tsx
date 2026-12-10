@@ -133,6 +133,8 @@ export const DesktopMonitoringTab: React.FC = () => {
   const [registrationFrom, setRegistrationFrom] = useState('');
   const [registrationTo, setRegistrationTo] = useState('');
   const [hoursSearch, setHoursSearch] = useState('');
+  const [hoursFrom, setHoursFrom] = useState('');
+  const [hoursTo, setHoursTo] = useState('');
   const [sessionSearch, setSessionSearch] = useState('');
   const [sessionLocation, setSessionLocation] = useState('all');
   const [sessionFrom, setSessionFrom] = useState('');
@@ -267,7 +269,8 @@ export const DesktopMonitoringTab: React.FC = () => {
     (deviceStatus === 'all' || (deviceStatus === 'online' ? isDeviceOnline(d) : !isDeviceOnline(d))));
   const employeeSessionTotals = useMemo(() => {
     const byEmployee = new Map<string, WorkSession[]>();
-    sessions.forEach(session => byEmployee.set(session.uid, [...(byEmployee.get(session.uid) || []), session]));
+    sessions.filter(session => matchesDateRange(session.startAt, hoursFrom, hoursTo))
+      .forEach(session => byEmployee.set(session.uid, [...(byEmployee.get(session.uid) || []), session]));
     return Array.from(byEmployee.entries()).map(([uid, items]) => {
       const first = items[0];
       return {
@@ -282,7 +285,7 @@ export const DesktopMonitoringTab: React.FC = () => {
       };
     }).filter(row => matchesText(`${row.employeeName} ${row.employeeCode} ${row.computerName}`, hoursSearch))
       .sort((a, b) => a.employeeName.localeCompare(b.employeeName));
-  }, [sessions, employeeNamesByUid, hoursSearch]);
+  }, [sessions, employeeNamesByUid, hoursSearch, hoursFrom, hoursTo]);
   const formatDuration = (seconds: number) => {
     const totalMinutes = Math.floor(Math.max(0, seconds) / 60);
     const hours = Math.floor(totalMinutes / 60);
@@ -356,7 +359,7 @@ export const DesktopMonitoringTab: React.FC = () => {
       <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
         <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Work hours by employee</div>
         <p className="px-4 pb-3 text-xs text-purple-200/60">Only sessions with a verified Windows boot timestamp are included. Older records without that boundary are excluded from totals because their hours may include overnight or pre-restart time. Idle time is included.</p>
-        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3"><FilterInput value={hoursSearch} onChange={setHoursSearch} placeholder="Filter employee / computer" /></div>
+        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3"><FilterInput value={hoursSearch} onChange={setHoursSearch} placeholder="Filter employee / computer" /><FilterDate value={hoursFrom} onChange={setHoursFrom} label="From" /><FilterDate value={hoursTo} onChange={setHoursTo} label="To" /></div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Office hours</th><th className="p-3">Work From Home</th><th className="p-3">Total work hours</th><th className="p-3">Sessions</th></tr></thead>
