@@ -26,7 +26,7 @@
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
 #ifndef EXFIN_AGENT_VERSION
-#define EXFIN_AGENT_VERSION L"0.2.7"
+#define EXFIN_AGENT_VERSION L"0.2.8"
 #endif
 static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
@@ -848,13 +848,13 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w,m,wp,lp);
 }
 static bool launchFromManagedInstallFolder() {
-    // Keep the program in a user-writable location so future updates need no installer or elevation. Windows v0.2.6 release trigger.
+    // Keep the program in a user-writable location so future updates need no installer or elevation.
     wchar_t current[MAX_PATH]{};
     DWORD length=GetModuleFileNameW(nullptr,current,MAX_PATH);
     if(!length || length>=MAX_PATH) return false;
     std::wstring managed=appFolder()+L"\\EXFINOMS.exe";
     if(_wcsicmp(current,managed.c_str())==0) return false;
-    if(!CopyFileW(current,managed.c_str(),FALSE)) {
+    if(!CopyFileW(current,managed.c_str(),TRUE)) {
         // If a managed copy already exists (for example, it is currently running),
         // prefer that copy; it can safely update itself after its next startup.
         if(GetFileAttributesW(managed.c_str())==INVALID_FILE_ATTRIBUTES) {

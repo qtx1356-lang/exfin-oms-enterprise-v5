@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S desktop-agent -B build-agent -A x64 -DEXFIN_AGENT_VERSION=0.2.7
+        run: cmake -S desktop-agent -B build-agent -A x64 -DEXFIN_AGENT_VERSION=0.2.8
       - name: Build small native Windows executable (release candidate)
         run: cmake --build build-agent --config Release
       - name: Report executable size

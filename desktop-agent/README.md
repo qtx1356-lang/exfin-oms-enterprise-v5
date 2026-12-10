@@ -1,6 +1,6 @@
 # EXFIN OMS Windows Monitoring Agent
 
-Current Windows agent release: **v0.2.7**.
+Current Windows agent release: **v0.2.8**.
 
 A small native Win32 C++ program for company-provided Windows computers. It is separate from the Android app and browser attendance portal.
 
@@ -13,7 +13,7 @@ A small native Win32 C++ program for company-provided Windows computers. It is s
 - There is no employee-facing Stop monitoring button. Monitoring continues until Windows shuts down; the agent starts again at the next Windows sign-in.
 
 
-- Version 0.2.7 checks GitHub Releases at agent startup and offers the signed-hash-verified update when a newer release is available.
+- Version 0.2.8 checks GitHub Releases at agent startup and offers the signed-hash-verified update when a newer release is available.
 
 ## Monitoring behavior
 - Work hours are recorded as continuous startup-to-shutdown sessions. The employee's confirmed location (Office or Work From Home) is attached to the session. Idle time is included; the 5-minute idle state is a separate activity signal and does not reduce work-hour totals.

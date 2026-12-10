@@ -352,13 +352,14 @@ service cloud.firestore {
     match /desktop_monitoring_sessions/{sessionId} {
       allow create: if isApprovedDesktopDevice()
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'employeeName', 'computerName', 'location', 'status', 'startAt', 'lastHeartbeatAt', 'durationSeconds'])
+        && request.resource.data.keys().hasOnly(['uid', 'employeeCode', 'employeeName', 'computerName', 'location', 'status', 'startAt', 'bootAt', 'lastHeartbeatAt', 'durationSeconds'])
         && request.resource.data.employeeCode is string
         && request.resource.data.employeeName is string
         && request.resource.data.computerName is string
         && request.resource.data.location in ['office', 'work_from_home']
         && request.resource.data.status == 'active'
         && request.resource.data.startAt is timestamp
+        && (!('bootAt' in request.resource.data) || request.resource.data.bootAt is timestamp)
         && request.resource.data.lastHeartbeatAt is timestamp
         && request.resource.data.durationSeconds is int;
       allow read: if isDesktopAdmin();
