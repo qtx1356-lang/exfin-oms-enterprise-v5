@@ -41,6 +41,7 @@ static ULONGLONG g_sessionStartTicks = 0, g_lastHeartbeatTicks = 0;
 static ULONGLONG g_windowsBootTicks = 0;
 static std::string g_windowsBootIso;
 static bool g_approvalKnownAtStartup = false;
+static bool g_initialApprovalDecisionPending = true;
 static bool g_monitoring = false, g_approved = false;
 static const UINT_PTR APPROVAL_TIMER = 1002;
 static void setStatus(const std::wstring& s);
@@ -374,6 +375,13 @@ static void checkApproval() {
       }
     }
     std::string status=getRegistrationStatus();
+    if(!status.empty() && g_initialApprovalDecisionPending) {
+        // If network authentication was unavailable during Windows startup,
+        // retain the boot-time start only when the first successful approval
+        // check confirms this device was already approved.
+        g_approvalKnownAtStartup = (status == "approved");
+        g_initialApprovalDecisionPending = false;
+    }
     if(!status.empty()) { ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_register,SW_HIDE); }
     if(status=="approved") {
         g_approved=true;
