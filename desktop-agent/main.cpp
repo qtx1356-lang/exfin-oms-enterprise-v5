@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
 #include <winhttp.h>
 #include <wincrypt.h>
 #include <bcrypt.h>
@@ -17,6 +18,7 @@
 #include <objbase.h>
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "advapi32.lib")
 
@@ -24,7 +26,7 @@
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
 #ifndef EXFIN_AGENT_VERSION
-#define EXFIN_AGENT_VERSION L"0.2.6"
+#define EXFIN_AGENT_VERSION L"0.2.7"
 #endif
 static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
@@ -32,7 +34,10 @@ static const UINT SAMPLE_INTERVAL_MS = 15000;
 static const DWORD IDLE_THRESHOLD_SECONDS = 300;
 
 static HWND g_window = nullptr, g_name = nullptr, g_mobile = nullptr, g_notice = nullptr;
-static HWND g_status = nullptr, g_register = nullptr, g_stop = nullptr;
+static HWND g_status = nullptr, g_register = nullptr;
+static const UINT WM_EXFIN_TRAY = WM_APP + 41;
+static const UINT TRAY_ICON_ID = 1;
+static bool g_trayAdded = false, g_locationPromptShown = false;
 static HWND g_office = nullptr, g_wfh = nullptr, g_startSession = nullptr, g_locationTitle = nullptr;
 static std::wstring g_uid, g_idToken, g_refreshToken, g_employeeCode, g_employeeName;
 static std::wstring g_sessionId, g_workLocation;
@@ -48,6 +53,8 @@ static void setStatus(const std::wstring& s);
 static bool consentAccepted();
 static void startMonitoring(const std::wstring& location);
 static void showWorkLocationPrompt();
+static void addTrayIcon();
+static void removeTrayIcon();
 static void closeSession(const char* reason);
 static void recoverPreviousSession();
 static ULONGLONG currentFileTimeTicks();
@@ -715,8 +722,23 @@ static void closeSession(const char* reason) {
     g_sessionId.clear(); g_workLocation.clear(); g_sessionStart.clear();
     g_sessionStartTicks=0; g_lastHeartbeatTicks=0; g_lastHeartbeat.clear();
 }
+static void addTrayIcon() {
+    if(g_trayAdded || !g_window) return;
+    NOTIFYICONDATAW data{}; data.cbSize=sizeof(data); data.hWnd=g_window; data.uID=TRAY_ICON_ID;
+    data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP; data.uCallbackMessage=WM_EXFIN_TRAY;
+    data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+    wcscpy_s(data.szTip,L"EXFIN OMS — Monitoring active");
+    g_trayAdded=Shell_NotifyIconW(NIM_ADD,&data)!=FALSE;
+    if(g_trayAdded){ data.uVersion=NOTIFYICON_VERSION_4; Shell_NotifyIconW(NIM_SETVERSION,&data); }
+}
+static void removeTrayIcon() {
+    if(!g_trayAdded || !g_window) return;
+    NOTIFYICONDATAW data{}; data.cbSize=sizeof(data); data.hWnd=g_window; data.uID=TRAY_ICON_ID;
+    Shell_NotifyIconW(NIM_DELETE,&data); g_trayAdded=false;
+}
 static void showWorkLocationPrompt() {
-    if(!g_approved || !consentAccepted() || g_monitoring || !g_sessionId.empty()) return;
+    if(!g_approved || !consentAccepted() || g_monitoring || !g_sessionId.empty() || g_locationPromptShown) return;
+    g_locationPromptShown=true;
     // The window may have been hidden by the Close window button while the
     // approval timer continued running. Restore the parent before showing
     // child location controls so the required choice is always visible.
@@ -750,6 +772,8 @@ static void startMonitoring(const std::wstring& location) {
     ShowWindow(g_locationTitle,SW_HIDE); ShowWindow(g_office,SW_HIDE); ShowWindow(g_wfh,SW_HIDE); ShowWindow(g_startSession,SW_HIDE);
     setStatus(location==L"office" ? L"Office session started. Full time until shutdown will be counted." : L"Work From Home session started. Full time until shutdown will be counted.");
     sampleAndUpload(); SetTimer(g_window,SAMPLE_TIMER,SAMPLE_INTERVAL_MS,nullptr);
+    addTrayIcon();
+    ShowWindow(g_window,SW_HIDE);
 }
 static void createControls(HWND w) {
     HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
@@ -763,15 +787,14 @@ static void createControls(HWND w) {
     label(L"Not collected: screenshots, keystrokes, passwords, clipboard, page contents or window titles.",24,270,670,22);
     label(L"Idle after 5 minutes. Activity status is reported every 60 seconds.",24,292,620,22);
     g_register=CreateWindowW(L"BUTTON",L"Register computer",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,24,330,160,32,w,(HMENU)104,nullptr,nullptr);
-    g_stop=CreateWindowW(L"BUTTON",L"Stop monitoring",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,198,330,150,32,w,(HMENU)106,nullptr,nullptr);
-    HWND exitButton=CreateWindowW(L"BUTTON",L"Close window",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,362,330,130,32,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
+    HWND exitButton=CreateWindowW(L"BUTTON",L"Minimize window",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,198,330,150,32,w,(HMENU)107,nullptr,nullptr); SendMessageW(exitButton,WM_SETFONT,(WPARAM)font,TRUE);
     g_locationTitle=label(L"Select work location for this session:",24,330,500,24);
     g_office=CreateWindowW(L"BUTTON",L"Office",WS_CHILD|BS_AUTORADIOBUTTON,24,360,120,26,w,(HMENU)108,nullptr,nullptr);
     g_wfh=CreateWindowW(L"BUTTON",L"Work From Home",WS_CHILD|BS_AUTORADIOBUTTON,160,360,190,26,w,(HMENU)109,nullptr,nullptr);
     g_startSession=CreateWindowW(L"BUTTON",L"Confirm and Start Monitoring",WS_CHILD|BS_DEFPUSHBUTTON,24,395,230,32,w,(HMENU)110,nullptr,nullptr);
     ShowWindow(g_locationTitle,SW_HIDE); ShowWindow(g_office,SW_HIDE); ShowWindow(g_wfh,SW_HIDE); ShowWindow(g_startSession,SW_HIDE);
     g_status=label(L"Not registered. Enter your name and mobile number.",24,445,660,36);
-    for(HWND h : {g_name,g_mobile,g_notice,g_register,g_stop}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
+    for(HWND h : {g_name,g_mobile,g_notice,g_register}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
 }
 static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_CREATE) { g_window=w; createControls(w); return 0; }
@@ -798,9 +821,6 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             } else setStatus(L"Registration could not be submitted. Check internet access and try again.");
             return 0;
         }
-        case 106:
-            closeSession("stopped"); KillTimer(w,APPROVAL_TIMER); clearConsentAndStartup();
-            setStatus(L"Monitoring stopped. Automatic start at next Windows login is disabled."); return 0;
         case 110: {
             bool office=SendMessageW(g_office,BM_GETCHECK,0,0)==BST_CHECKED;
             bool wfh=SendMessageW(g_wfh,BM_GETCHECK,0,0)==BST_CHECKED;
@@ -812,15 +832,19 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             if(MessageBoxW(w,prompt.c_str(),L"Confirm work location",MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)==IDYES) startMonitoring(place);
             return 0;
         }
-        case 107: ShowWindow(w,SW_HIDE); return 0;
+        case 107: ShowWindow(w,g_monitoring ? SW_HIDE : SW_MINIMIZE); return 0;
         }
+    }
+    if (m == WM_EXFIN_TRAY) {
+        if(LOWORD(lp)==WM_LBUTTONDBLCLK || LOWORD(lp)==NIN_SELECT) { ShowWindow(w,SW_RESTORE); SetForegroundWindow(w); }
+        return 0;
     }
     if (m == WM_TIMER && wp == SAMPLE_TIMER) { sampleAndUpload(); return 0; }
     if (m == WM_TIMER && wp == APPROVAL_TIMER) { checkApproval(); return 0; }
     if (m == WM_QUERYENDSESSION) return TRUE;
     if (m == WM_ENDSESSION && wp) { closeSession("completed"); return 0; }
-    if (m == WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
-    if (m == WM_DESTROY) { closeSession("stopped"); KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
+    if (m == WM_CLOSE) { ShowWindow(w,g_monitoring ? SW_HIDE : SW_MINIMIZE); return 0; }
+    if (m == WM_DESTROY) { removeTrayIcon(); KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
     return DefWindowProcW(w,m,wp,lp);
 }
 static bool launchFromManagedInstallFolder() {
@@ -869,15 +893,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     registerStartup(); // Show the registration/monitoring window at each Windows user sign-in.
     checkForAgentUpdate();
     if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
+    // Always arm approval polling before the first network check. Pending
+    // registrations and temporary startup network failures must keep retrying.
+    SetTimer(w,APPROVAL_TIMER,15000,nullptr);
     if(!g_uid.empty() && !g_refreshToken.empty() && refreshIdToken()) {
         checkApproval();
-        g_approvalKnownAtStartup=g_approved;
     } else if(!g_uid.empty()) {
         setStatus(L"Connecting to the approved computer registration. Retrying automatically...");
     }
-    // Always retry approval/authentication checks, including after a temporary
-    // network outage during Windows startup.
-    SetTimer(w,APPROVAL_TIMER,15000,nullptr);
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     return 0;
 }
