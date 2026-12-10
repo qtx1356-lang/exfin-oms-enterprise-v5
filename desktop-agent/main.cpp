@@ -28,7 +28,7 @@ static const wchar_t* PROJECT = L"exfin-oms-production";
 #endif
 static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
-static const UINT SAMPLE_INTERVAL_MS = 60000;
+static const UINT SAMPLE_INTERVAL_MS = 15000;
 static const DWORD IDLE_THRESHOLD_SECONDS = 300;
 
 static HWND g_window = nullptr, g_name = nullptr, g_mobile = nullptr, g_notice = nullptr;
@@ -435,13 +435,23 @@ static std::string processNameForWindow(HWND window) {
     GetWindowThreadProcessId(window, &pid);
     if (!pid) return {};
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return {};
     wchar_t path[32768]{};
     DWORD length = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
-    BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    BOOL ok = process && QueryFullProcessImageNameW(process, 0, path, &length);
     std::wstring name;
     if (ok) {
         name.assign(path, length);
+    } else {
+        // Some foreground windows deny process-query access. Ask Windows for
+        // the executable associated with the window as a fallback.
+        DWORD moduleLength = GetWindowModuleFileNameW(window, path,
+            static_cast<UINT>(sizeof(path) / sizeof(path[0])));
+        if (moduleLength > 0 && moduleLength < sizeof(path) / sizeof(path[0])) {
+            name.assign(path, moduleLength);
+            ok = true;
+        }
+    }
+    if (ok) {
         size_t slash = name.find_last_of(L"\\/");
         if (slash != std::wstring::npos) name = name.substr(slash + 1);
     }
@@ -470,7 +480,7 @@ static std::string processNameForWindow(HWND window) {
             }
         }
     }
-    CloseHandle(process);
+    if (process) CloseHandle(process);
     return name.empty() ? std::string() : narrow(name);
 }
 static std::string foregroundProcess() {
