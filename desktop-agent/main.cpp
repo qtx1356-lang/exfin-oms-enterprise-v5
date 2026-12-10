@@ -739,9 +739,9 @@ static void removeTrayIcon() {
 static void showWorkLocationPrompt() {
     if(!g_approved || !consentAccepted() || g_monitoring || !g_sessionId.empty() || g_locationPromptShown) return;
     g_locationPromptShown=true;
-    // The window may have been hidden by the Close window button while the
-    // approval timer continued running. Restore the parent before showing
-    // child location controls so the required choice is always visible.
+    // The window may have been minimized while approval polling continued.
+    // Restore the parent before showing child location controls so the required
+    // Office/WFH choice is visible whenever approval is granted.
     ShowWindow(g_window, SW_RESTORE);
     ShowWindow(g_window, SW_SHOW);
     ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_notice,SW_HIDE); ShowWindow(g_register,SW_HIDE);
