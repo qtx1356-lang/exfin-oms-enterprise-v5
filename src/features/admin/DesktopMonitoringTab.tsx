@@ -16,7 +16,7 @@ type EventRow = {
 type WorkSession = {
   uid: string; employeeCode?: string; employeeName?: string; computerName?: string;
   location?: 'office' | 'work_from_home'; status?: string; startAt?: any; endAt?: any;
-  lastHeartbeatAt?: any; durationSeconds?: number;
+  lastHeartbeatAt?: any; durationSeconds?: number; bootAt?: any;
 };
 const asDate = (value: any): Date | null => {
   if (!value) return null;
@@ -31,14 +31,18 @@ const formatTime = (value: any) => {
 
 type SessionRange = { start: number; end: number };
 const sessionRange = (session: WorkSession): SessionRange | null => {
-  const start = asDate(session.startAt);
-  if (!start) return null;
+  const recordedStart = asDate(session.startAt);
+  if (!recordedStart) return null;
+  // A session must never accrue time before the Windows boot that created it.
+  // This also protects totals if a stale/overlapping record accidentally spans a reboot.
+  const bootAt = asDate(session.bootAt);
+  const startMs = Math.max(recordedStart.getTime(), bootAt?.getTime() ?? recordedStart.getTime());
   const end = asDate(session.endAt) || asDate(session.lastHeartbeatAt) ||
     (Number(session.durationSeconds || 0) > 0
-      ? new Date(start.getTime() + Number(session.durationSeconds) * 1000)
+      ? new Date(recordedStart.getTime() + Number(session.durationSeconds) * 1000)
       : null);
-  if (!end || end.getTime() <= start.getTime()) return null;
-  return { start: start.getTime(), end: end.getTime() };
+  if (!end || end.getTime() <= startMs) return null;
+  return { start: startMs, end: end.getTime() };
 };
 const mergeSessionRanges = (ranges: SessionRange[]) => {
   const sorted = ranges.filter(r => r.end > r.start).sort((a, b) => a.start - b.start);
