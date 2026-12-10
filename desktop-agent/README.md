@@ -7,7 +7,8 @@ A small native Win32 C++ program for company-provided Windows computers. It is s
 - First launch asks for the employee's name and mobile number and displays the monitoring notice.
 - The request is submitted as pending. Monitoring remains disabled until an Admin or Super Admin approves it in **Admin → Monitoring → Desktop Monitoring**.
 - The agent checks approval automatically. After approval, each Windows startup opens a work-location prompt: Office or Work From Home. The employee confirms the selection before the session starts.
-- Stop disables monitoring and removes the automatic Windows startup entry.
+- After confirmation, the agent starts monitoring and automatically minimizes to the Windows system tray. Double-click its tray icon to reopen the status window. Closing/minimizing the window does not stop monitoring.
+- There is no employee-facing Stop monitoring button. Monitoring continues until Windows shuts down; the agent starts again at the next Windows sign-in.
 
 ## Monitoring behavior
 - Work hours are recorded as continuous startup-to-shutdown sessions. The employee's confirmed location (Office or Work From Home) is attached to the session. Idle time is included; the 5-minute idle state is a separate activity signal and does not reduce work-hour totals.
