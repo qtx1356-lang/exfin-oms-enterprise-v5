@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'desktop-agent/**'
+      - 'src/features/admin/DesktopMonitoringTab.tsx'
       - '.github/workflows/windows-monitor-agent.yml'
   push:
     branches: [main, feature/native-windows-monitoring-agent]
     paths:
       - 'desktop-agent/**'
+      - 'src/features/admin/DesktopMonitoringTab.tsx'
       - '.github/workflows/windows-monitor-agent.yml'
 jobs:
   build:
@@ -16,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S desktop-agent -B build-agent -A x64 -DEXFIN_AGENT_VERSION=0.2.2
+        run: cmake -S desktop-agent -B build-agent -A x64 -DEXFIN_AGENT_VERSION=0.2.3
       - name: Build small native Windows executable (release candidate)
         run: cmake --build build-agent --config Release
       - name: Report executable size

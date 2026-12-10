@@ -38,6 +38,12 @@ export const DesktopMonitoringTab: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  const [clockNow, setClockNow] = useState(Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const activeDb = getActiveDb();
@@ -97,11 +103,37 @@ export const DesktopMonitoringTab: React.FC = () => {
     return () => { stopDevices(); stopEvents(); stopRegistrations(); stopSessions(); };
   }, []);
 
+  // Registration is the source of truth for the employee's name. Older agent
+  // records sometimes populated employeeName with the Windows computer name.
+  const employeeNamesByUid = useMemo(() => {
+    const names = new Map<string, string>();
+    registrations.forEach(r => {
+      const name = (r.name || '').trim();
+      if (name) names.set(r.uid, name);
+    });
+    return names;
+  }, [registrations]);
+  const employeeNameFor = (uid: string, fallback?: string, computerName?: string) => {
+    const computer = (computerName || '').trim().toLowerCase();
+    const registered = (employeeNamesByUid.get(uid) || '').trim();
+    if (registered && registered.toLowerCase() !== computer) return registered;
+    const candidate = (fallback || '').trim();
+    if (candidate && candidate !== uid && !candidate.toLowerCase().startsWith('pc-') &&
+        candidate.toLowerCase() !== computer) return candidate;
+    return 'Employee name not recorded';
+  };
+
   const activeDevices = useMemo(() => devices.filter(d => {
     const last = asDate(d.lastSeenAt);
-    return d.status === 'online' && !!last && Date.now() - last.getTime() < 3 * 60 * 1000;
-  }).length, [devices]);
-  const isDeviceOnline = (d: Device) => { const last = asDate(d.lastSeenAt); return d.status === 'online' && !!last && Date.now() - last.getTime() < 3 * 60 * 1000; };
+    return d.status === 'online' && !!last && clockNow - last.getTime() < 3 * 60 * 1000;
+  }).length, [devices, clockNow]);
+  const isDeviceOnline = (d: Device) => {
+    const last = asDate(d.lastSeenAt);
+    return d.status === 'online' && !!last && clockNow - last.getTime() < 3 * 60 * 1000;
+  };
+  const agentVersionLabel = (version?: string) =>
+    !version || version === '0' ? 'Unknown — update required' :
+    version === '0.2.2' ? '0.2.2 — update available' : version;
   const reviewRegistration = async (uid: string, status: 'approved' | 'rejected') => {
     setReviewing(uid);
     try {
@@ -115,21 +147,24 @@ export const DesktopMonitoringTab: React.FC = () => {
   const activeSamples = events.filter(e => e.state === 'active').length;
   const idleSamples = events.filter(e => e.state === 'idle').length;
   const employeeSessionTotals = useMemo(() => {
-    const totals = new Map<string, { uid: string; employeeCode: string; employeeName: string; office: number; wfh: number; total: number }>();
+    const totals = new Map<string, { uid: string; employeeCode: string; employeeName: string; computerName: string; office: number; wfh: number; total: number }>();
     sessions.forEach(session => {
       const key = session.uid;
       const row = totals.get(key) || {
         uid: key, employeeCode: session.employeeCode || key,
-        employeeName: session.employeeName || 'Employee', office: 0, wfh: 0, total: 0
+        employeeName: employeeNameFor(key, session.employeeName, session.computerName),
+        computerName: session.computerName || '', office: 0, wfh: 0, total: 0
       };
       const seconds = Math.max(0, Number(session.durationSeconds || 0));
+      row.employeeName = employeeNameFor(key, row.employeeName, session.computerName || row.computerName);
+      if (session.computerName) row.computerName = session.computerName;
       if (session.location === 'office') row.office += seconds;
       if (session.location === 'work_from_home') row.wfh += seconds;
       row.total += seconds;
       totals.set(key, row);
     });
     return Array.from(totals.values()).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
-  }, [sessions]);
+  }, [sessions, employeeNamesByUid]);
   const formatDuration = (seconds: number) => {
     const totalMinutes = Math.floor(Math.max(0, seconds) / 60);
     const hours = Math.floor(totalMinutes / 60);
@@ -202,7 +237,7 @@ export const DesktopMonitoringTab: React.FC = () => {
               {employeeSessionTotals.map(row => {
                 const count = sessions.filter(s => s.uid === row.uid).length;
                 return <tr key={row.uid}>
-                  <td className="p-3"><div className="font-semibold">{row.employeeName}</div><div className="text-xs text-purple-200/60">{row.employeeCode}</div></td>
+                  <td className="p-3"><div className="font-semibold">{employeeNameFor(row.uid, row.employeeName, row.computerName)}</div><div className="text-xs text-purple-200/60">{row.employeeCode} · {row.computerName || 'Computer name unavailable'}</div></td>
                   <td className="p-3">{formatDuration(row.office)}</td><td className="p-3">{formatDuration(row.wfh)}</td>
                   <td className="p-3 font-semibold text-emerald-300">{formatDuration(row.total)}</td><td className="p-3">{count}</td>
                 </tr>;
@@ -219,7 +254,7 @@ export const DesktopMonitoringTab: React.FC = () => {
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Location</th><th className="p-3">Started</th><th className="p-3">Ended / Last heartbeat</th><th className="p-3">Duration</th><th className="p-3">Status</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
               {sessions.slice(0, 100).map((session, i) => <tr key={`${session.uid}-${formatTime(session.startAt)}-${i}`}>
-                <td className="p-3">{session.employeeName || session.employeeCode || session.uid}</td>
+                <td className="p-3"><div className="font-semibold">{employeeNameFor(session.uid, session.employeeName || session.employeeCode, session.computerName)}</div><div className="text-xs text-purple-200/60">{session.employeeCode || session.uid} · {session.computerName || 'Computer name unavailable'}</div></td>
                 <td className="p-3">{session.location === 'office' ? 'Office' : session.location === 'work_from_home' ? 'Work From Home' : '—'}</td>
                 <td className="p-3 whitespace-nowrap">{formatTime(session.startAt)}</td>
                 <td className="p-3 whitespace-nowrap">{formatTime(session.endAt || session.lastHeartbeatAt)}</td>
@@ -241,8 +276,8 @@ export const DesktopMonitoringTab: React.FC = () => {
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Computer</th><th className="p-3">Agent</th><th className="p-3">Last seen</th><th className="p-3">Status</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
               {devices.map(d => <tr key={d.uid}>
-                <td className="p-3"><div className="font-semibold">{d.employeeName || 'Employee'}</div><div className="text-xs text-purple-200/60">{d.employeeCode || d.uid}</div></td>
-                <td className="p-3">{d.computerName || '—'}</td><td className="p-3">{d.agentVersion || '—'}</td>
+                <td className="p-3"><div className="font-semibold">{employeeNameFor(d.uid, d.employeeName, d.computerName)}</div><div className="text-xs text-purple-200/60">{d.employeeCode || d.uid}</div></td>
+                <td className="p-3">{d.computerName || '—'}</td><td className="p-3">{agentVersionLabel(d.agentVersion)}</td>
                 <td className="p-3">{formatTime(d.lastSeenAt)}</td>
                 <td className="p-3"><span className={`rounded-full px-2 py-1 text-xs ${isDeviceOnline(d) ? 'bg-emerald-400/15 text-emerald-300' : 'bg-slate-400/15 text-slate-300'}`}>{isDeviceOnline(d) ? 'online' : 'offline'}</span></td>
               </tr>)}
@@ -259,7 +294,7 @@ export const DesktopMonitoringTab: React.FC = () => {
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Time</th><th className="p-3">Employee</th><th className="p-3">Computer</th><th className="p-3">State</th><th className="p-3">Foreground process</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
               {events.map((e,i) => <tr key={`${e.uid}-${i}`}>
-                <td className="p-3 whitespace-nowrap">{formatTime(e.sampledAt)}</td><td className="p-3">{e.employeeCode || e.uid}</td><td className="p-3">{e.computerName || '—'}</td>
+                <td className="p-3 whitespace-nowrap">{formatTime(e.sampledAt)}</td><td className="p-3"><div className="font-semibold">{employeeNameFor(e.uid, e.employeeCode, e.computerName)}</div><div className="text-xs text-purple-200/60">{e.employeeCode || e.uid}</div></td><td className="p-3">{e.computerName || '—'}</td>
                 <td className="p-3"><span className={e.state === 'idle' ? 'text-amber-300' : 'text-emerald-300'}>{e.state || '—'}</span></td>
                 <td className="p-3">{e.foregroundProcess || (e.state === 'idle' ? 'Idle' : 'Not captured')}</td>
               </tr>)}
