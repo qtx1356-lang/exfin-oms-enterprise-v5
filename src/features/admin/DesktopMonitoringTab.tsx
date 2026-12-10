@@ -239,7 +239,7 @@ export const DesktopMonitoringTab: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-white">EXFIN Windows Monitor</h2>
-          <p className="text-sm text-purple-200/70">Employee registration approvals, device health and startup-to-shutdown work session reports.</p><p className="mt-1 text-xs text-amber-200/80">Windows Monitor v0.2.6 is published as a portable executable for a controlled pilot. It is not an installer; Firebase setup and one-PC testing are still required before rollout.</p>
+          <p className="text-sm text-purple-200/70">Employee registration approvals, device health and startup-to-shutdown work session reports.</p><p className="mt-1 text-xs text-amber-200/80">Windows Monitor v0.2.6 uses a per-user installation and automatic in-place updates. The first launch prepares its update folder; one-PC testing is still required before rollout.</p>
         </div>
         <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/releases/tag/windows-agent-v0.2.6"
           target="_blank" rel="noreferrer"
