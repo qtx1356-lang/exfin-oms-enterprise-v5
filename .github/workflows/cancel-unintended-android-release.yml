@@ -1,0 +1,15 @@
+name: Cancel unintended Android release
+on:
+  push:
+    paths:
+      - 'CANCEL_UNINTENDED_ANDROID_RELEASE_48501461973.trigger'
+permissions:
+  actions: write
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel unintended Android release run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/48501461973/cancel"
