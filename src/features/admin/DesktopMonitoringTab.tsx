@@ -3,6 +3,7 @@ import { Activity, Clock3, Monitor, RefreshCw, ShieldCheck, Download, AlertTrian
 import { collection, doc, limit, onSnapshot, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { getActiveDb } from '../../services/firebase/config';
 import { Card } from '../../components/ui/Card';
+import exfinLogo from '../../assets/images/app_logo_1787910527506.jpg';
 
 type Device = {
   uid: string; employeeCode?: string; employeeName?: string; computerName?: string;
@@ -26,8 +27,31 @@ const asDate = (value: any): Date | null => {
 };
 const formatTime = (value: any) => {
   const date = asDate(value);
-  return date ? date.toLocaleString() : '—';
+  if (!date) return '—';
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  const time = date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+  return `${day}-${month}-${year} ${time}`;
 };
+const matchesText = (value: string, filter: string) => !filter.trim() || value.toLowerCase().includes(filter.trim().toLowerCase());
+const matchesDateRange = (value: any, from: string, to: string) => {
+  const date = asDate(value);
+  if (!date) return !from && !to;
+  const day = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const fromDay = from ? new Date(`${from}T00:00:00`).getTime() : null;
+  const toDay = to ? new Date(`${to}T23:59:59`).getTime() : null;
+  return (fromDay === null || day >= fromDay) && (toDay === null || day <= toDay);
+};
+const FilterInput: React.FC<{ value: string; onChange: (value: string) => void; placeholder: string }> = ({ value, onChange, placeholder }) => (
+  <input value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder}
+    className="min-w-[170px] rounded-md border border-purple-400/20 bg-black/20 px-3 py-2 text-xs text-white placeholder:text-purple-200/40 outline-none focus:border-cyan-400/50" />
+);
+const FilterDate: React.FC<{ value: string; onChange: (value: string) => void; label: string }> = ({ value, onChange, label }) => (
+  <label className="flex items-center gap-2 text-xs text-purple-200/60">{label}
+    <input type="date" value={value} onChange={event => onChange(event.target.value)} className="rounded-md border border-purple-400/20 bg-[#190A35] px-2 py-2 text-xs text-white" />
+  </label>
+);
 
 type SessionRange = { start: number; end: number };
 const sessionRange = (session: WorkSession): SessionRange | null => {
@@ -36,7 +60,10 @@ const sessionRange = (session: WorkSession): SessionRange | null => {
   // A session must never accrue time before the Windows boot that created it.
   // This also protects totals if a stale/overlapping record accidentally spans a reboot.
   const bootAt = asDate(session.bootAt);
-  const startMs = Math.max(recordedStart.getTime(), bootAt?.getTime() ?? recordedStart.getTime());
+  // Legacy sessions without a recorded boot boundary are excluded from work-hour
+  // totals: their duration may include overnight or pre-restart time.
+  if (!bootAt) return null;
+  const startMs = Math.max(recordedStart.getTime(), bootAt.getTime());
   const end = asDate(session.endAt) || asDate(session.lastHeartbeatAt) ||
     (Number(session.durationSeconds || 0) > 0
       ? new Date(recordedStart.getTime() + Number(session.durationSeconds) * 1000)
@@ -102,6 +129,20 @@ export const DesktopMonitoringTab: React.FC = () => {
   const [error, setError] = useState('');
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
+  const [registrationSearch, setRegistrationSearch] = useState('');
+  const [registrationFrom, setRegistrationFrom] = useState('');
+  const [registrationTo, setRegistrationTo] = useState('');
+  const [hoursSearch, setHoursSearch] = useState('');
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [sessionLocation, setSessionLocation] = useState('all');
+  const [sessionFrom, setSessionFrom] = useState('');
+  const [sessionTo, setSessionTo] = useState('');
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [deviceStatus, setDeviceStatus] = useState('all');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityState, setActivityState] = useState('all');
+  const [activityFrom, setActivityFrom] = useState('');
+  const [activityTo, setActivityTo] = useState('');
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now()), 30000);
@@ -207,9 +248,23 @@ export const DesktopMonitoringTab: React.FC = () => {
     finally { setReviewing(''); }
   };
   const pendingRegistrations = registrations.filter(r => (r.status || '').toLowerCase() === 'pending');
+  const filteredRegistrations = pendingRegistrations.filter(r =>
+    matchesText(`${r.name || ''} ${r.mobile || ''} ${r.computerName || ''}`, registrationSearch) &&
+    matchesDateRange(r.createdAt, registrationFrom, registrationTo));
   const activeSamples = events.filter(e => e.state === 'active').length;
   const idleSamples = events.filter(e => e.state === 'idle').length;
   const deduplicatedSessions = useMemo(() => mergedSessionRows(sessions), [sessions]);
+  const filteredSessionRows = deduplicatedSessions.filter(({ session }) =>
+    matchesText(`${employeeNameFor(session.uid, session.employeeName, session.computerName)} ${session.employeeCode || ''} ${session.computerName || ''}`, sessionSearch) &&
+    (sessionLocation === 'all' || session.location === sessionLocation) &&
+    matchesDateRange(session.startAt, sessionFrom, sessionTo));
+  const filteredEvents = events.filter(e =>
+    matchesText(`${employeeNameFor(e.uid, e.employeeCode, e.computerName)} ${e.computerName || ''} ${e.foregroundProcess || ''}`, activitySearch) &&
+    (activityState === 'all' || e.state === activityState) &&
+    matchesDateRange(e.sampledAt, activityFrom, activityTo));
+  const filteredDevices = devices.filter(d =>
+    matchesText(`${employeeNameFor(d.uid, d.employeeName, d.computerName)} ${d.employeeCode || ''} ${d.computerName || ''}`, deviceSearch) &&
+    (deviceStatus === 'all' || (deviceStatus === 'online' ? isDeviceOnline(d) : !isDeviceOnline(d))));
   const employeeSessionTotals = useMemo(() => {
     const byEmployee = new Map<string, WorkSession[]>();
     sessions.forEach(session => byEmployee.set(session.uid, [...(byEmployee.get(session.uid) || []), session]));
@@ -225,8 +280,9 @@ export const DesktopMonitoringTab: React.FC = () => {
         total: mergedSessionDuration(items),
         sessionCount: mergeSessionRanges(items.map(sessionRange).filter((r): r is SessionRange => !!r)).length
       };
-    }).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
-  }, [sessions, employeeNamesByUid]);
+    }).filter(row => matchesText(`${row.employeeName} ${row.employeeCode} ${row.computerName}`, hoursSearch))
+      .sort((a, b) => a.employeeName.localeCompare(b.employeeName));
+  }, [sessions, employeeNamesByUid, hoursSearch]);
   const formatDuration = (seconds: number) => {
     const totalMinutes = Math.floor(Math.max(0, seconds) / 60);
     const hours = Math.floor(totalMinutes / 60);
@@ -237,9 +293,12 @@ export const DesktopMonitoringTab: React.FC = () => {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="flex items-center gap-4">
+          <img src={exfinLogo} alt="EXFIN — Expert in Finance" className="h-20 w-auto rounded-md bg-white object-contain p-1" />
+          <div>
           <h2 className="text-xl font-bold text-white">EXFIN Windows Monitor</h2>
           <p className="text-sm text-purple-200/70">Employee registration approvals, device health and startup-to-shutdown work session reports.</p><p className="mt-1 text-xs text-amber-200/80">Windows Monitor v0.2.6 uses a per-user installation and automatic in-place updates. The first launch prepares its update folder; one-PC testing is still required before rollout.</p>
+          </div>
         </div>
         <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/releases/tag/windows-agent-v0.2.6"
           target="_blank" rel="noreferrer"
@@ -269,13 +328,18 @@ export const DesktopMonitoringTab: React.FC = () => {
       <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
         <div className="flex items-center justify-between border-b border-purple-400/15 p-4">
           <div className="text-white font-semibold">Pending computer registrations</div>
-          <span className="text-xs text-amber-200">{pendingRegistrations.length} awaiting approval</span>
+          <span className="text-xs text-amber-200">{filteredRegistrations.length} shown / {pendingRegistrations.length} awaiting approval</span>
+        </div>
+        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3">
+          <FilterInput value={registrationSearch} onChange={setRegistrationSearch} placeholder="Search employee, mobile or PC" />
+          <FilterDate value={registrationFrom} onChange={setRegistrationFrom} label="From" />
+          <FilterDate value={registrationTo} onChange={setRegistrationTo} label="To" />
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Mobile</th><th className="p-3">Company computer</th><th className="p-3">Requested</th><th className="p-3">Decision</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
-              {pendingRegistrations.map(r => <tr key={r.uid}>
+              {filteredRegistrations.map(r => <tr key={r.uid}>
                 <td className="p-3 font-semibold">{r.name || '—'}</td><td className="p-3">{r.mobile || '—'}</td>
                 <td className="p-3">{r.computerName || '—'}</td><td className="p-3">{formatTime(r.createdAt)}</td>
                 <td className="p-3 whitespace-nowrap">
@@ -311,11 +375,16 @@ export const DesktopMonitoringTab: React.FC = () => {
       </Card>
       <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
         <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Recent work sessions</div>
+        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3">
+          <FilterInput value={sessionSearch} onChange={setSessionSearch} placeholder="Search employee or computer" />
+          <select value={sessionLocation} onChange={e => setSessionLocation(e.target.value)} className="rounded-md border border-purple-400/20 bg-[#190A35] px-3 py-2 text-xs text-white"><option value="all">All locations</option><option value="office">Office</option><option value="work_from_home">Work From Home</option></select>
+          <FilterDate value={sessionFrom} onChange={setSessionFrom} label="From" /><FilterDate value={sessionTo} onChange={setSessionTo} label="To" />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Location</th><th className="p-3">Started</th><th className="p-3">Ended / Last heartbeat</th><th className="p-3">Duration</th><th className="p-3">Status</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
-              {deduplicatedSessions.slice(0, 100).map(({ session, key }) => <tr key={key}>
+              {filteredSessionRows.slice(0, 100).map(({ session, key }) => <tr key={key}>
                 <td className="p-3"><div className="font-semibold">{employeeNameFor(session.uid, session.employeeName || session.employeeCode, session.computerName)}</div><div className="text-xs text-purple-200/60">{session.employeeCode || session.uid} · {session.computerName || 'Computer name unavailable'}</div></td>
                 <td className="p-3">{session.location === 'office' ? 'Office' : session.location === 'work_from_home' ? 'Work From Home' : '—'}</td>
                 <td className="p-3 whitespace-nowrap">{formatTime(session.startAt)}</td>
@@ -333,11 +402,12 @@ export const DesktopMonitoringTab: React.FC = () => {
           <div className="flex items-center gap-2 text-white font-semibold"><ShieldCheck size={17} className="text-cyan-300"/> Employee computers</div>
           <span className="text-xs text-purple-200/60">{loading ? 'Loading…' : lastRefresh ? `Live • refreshed ${lastRefresh.toLocaleTimeString()}` : 'Waiting for agent data'}</span>
         </div>
+        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3"><FilterInput value={deviceSearch} onChange={setDeviceSearch} placeholder="Search employee or computer" /><select value={deviceStatus} onChange={e => setDeviceStatus(e.target.value)} className="rounded-md border border-purple-400/20 bg-[#190A35] px-3 py-2 text-xs text-white"><option value="all">All statuses</option><option value="online">Online</option><option value="offline">Offline</option></select></div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[650px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Computer</th><th className="p-3">Agent</th><th className="p-3">Last seen</th><th className="p-3">Status</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
-              {devices.map(d => <tr key={d.uid}>
+              {filteredDevices.map(d => <tr key={d.uid}>
                 <td className="p-3"><div className="font-semibold">{employeeNameFor(d.uid, d.employeeName, d.computerName)}</div><div className="text-xs text-purple-200/60">{d.employeeCode || d.uid}</div></td>
                 <td className="p-3">{d.computerName || '—'}</td><td className="p-3">{agentVersionLabel(d.agentVersion)}</td>
                 <td className="p-3">{formatTime(d.lastSeenAt)}</td>
@@ -351,11 +421,16 @@ export const DesktopMonitoringTab: React.FC = () => {
 
       <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
         <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Recent activity samples</div>
+        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3">
+          <FilterInput value={activitySearch} onChange={setActivitySearch} placeholder="Search employee, PC or process" />
+          <select value={activityState} onChange={e => setActivityState(e.target.value)} className="rounded-md border border-purple-400/20 bg-[#190A35] px-3 py-2 text-xs text-white"><option value="all">Active and idle</option><option value="active">Active</option><option value="idle">Idle</option></select>
+          <FilterDate value={activityFrom} onChange={setActivityFrom} label="From" /><FilterDate value={activityTo} onChange={setActivityTo} label="To" />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Time</th><th className="p-3">Employee</th><th className="p-3">Computer</th><th className="p-3">State</th><th className="p-3">Foreground process</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
-              {events.map((e,i) => <tr key={`${e.uid}-${i}`}>
+              {filteredEvents.map((e,i) => <tr key={`${e.uid}-${i}`}>
                 <td className="p-3 whitespace-nowrap">{formatTime(e.sampledAt)}</td><td className="p-3"><div className="font-semibold">{employeeNameFor(e.uid, e.employeeCode, e.computerName)}</div><div className="text-xs text-purple-200/60">{e.employeeCode || e.uid}</div></td><td className="p-3">{e.computerName || '—'}</td>
                 <td className="p-3"><span className={e.state === 'idle' ? 'text-amber-300' : 'text-emerald-300'}>{e.state || '—'}</span></td>
                 <td className="p-3">{e.foregroundProcess || (e.state === 'idle' ? 'Idle' : 'Not captured')}</td>
