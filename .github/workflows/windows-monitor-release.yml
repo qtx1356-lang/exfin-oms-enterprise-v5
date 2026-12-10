@@ -13,8 +13,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Configure version 0.2.7
-        run: cmake -S desktop-agent -B build-agent -A x64 -DEXFIN_AGENT_VERSION=0.2.7
+      - name: Configure version 0.2.8
+        run: cmake -S desktop-agent -B build-agent -A x64 -DEXFIN_AGENT_VERSION=0.2.8
       - name: Build Windows monitor
         run: cmake --build build-agent --config Release
       - name: Calculate SHA-256
@@ -30,9 +30,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "windows-agent-v0.2.7"
-          $title = "EXFIN OMS Windows Monitor v0.2.7"
-          $notes = "Automatic update for EXFIN OMS Windows Monitor v0.2.7. SHA256: ${{ steps.checksum.outputs.sha256 }}"
+          $tag = "windows-agent-v0.2.8"
+          $title = "EXFIN OMS Windows Monitor v0.2.8"
+          $notes = "Automatic update for EXFIN OMS Windows Monitor v0.2.8. SHA256: ${{ steps.checksum.outputs.sha256 }}"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag "build-agent/Release/EXFINOMS.exe" --clobber
@@ -44,8 +44,8 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: exfin-oms-windows-monitor-x64-v0.2.7
+          name: exfin-oms-windows-monitor-x64-v0.2.8
           path: build-agent/Release/EXFINOMS.exe
           if-no-files-found: error
 
-# Release workflow retained for the v0.2.7 Windows-only release. Triggered for publication.
+# Release workflow retained for the v0.2.8 Windows-only release. Triggered for publication.
