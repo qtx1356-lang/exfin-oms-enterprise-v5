@@ -824,7 +824,7 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w,m,wp,lp);
 }
 static bool launchFromManagedInstallFolder() {
-    // Keep the program in a user-writable location so future updates need no installer or elevation.
+    // Keep the program in a user-writable location so future updates need no installer or elevation. Windows v0.2.6 release trigger.
     wchar_t current[MAX_PATH]{};
     DWORD length=GetModuleFileNameW(nullptr,current,MAX_PATH);
     if(!length || length>=MAX_PATH) return false;
