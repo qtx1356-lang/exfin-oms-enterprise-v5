@@ -831,8 +831,12 @@ static bool launchFromManagedInstallFolder() {
     std::wstring managed=appFolder()+L"\\EXFINOMS.exe";
     if(_wcsicmp(current,managed.c_str())==0) return false;
     if(!CopyFileW(current,managed.c_str(),FALSE)) {
-        MessageBoxW(nullptr,L"EXFIN OMS could not prepare its automatic-update folder. Please check write access to your Windows user profile.",L"EXFIN OMS Windows Monitor",MB_ICONWARNING|MB_OK);
-        return false;
+        // If a managed copy already exists (for example, it is currently running),
+        // prefer that copy; it can safely update itself after its next startup.
+        if(GetFileAttributesW(managed.c_str())==INVALID_FILE_ATTRIBUTES) {
+            MessageBoxW(nullptr,L"EXFIN OMS could not prepare its automatic-update folder. Please check write access to your Windows user profile.",L"EXFIN OMS Windows Monitor",MB_ICONWARNING|MB_OK);
+            return false;
+        }
     }
     std::wstring command=L"\""+managed+L"\"";
     STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
