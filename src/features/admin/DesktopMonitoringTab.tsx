@@ -3,7 +3,7 @@ import { Activity, Clock3, Monitor, RefreshCw, ShieldCheck, Download, AlertTrian
 import { collection, doc, limit, onSnapshot, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { getActiveDb } from '../../services/firebase/config';
 import { Card } from '../../components/ui/Card';
-import exfinLogo from '../../assets/images/app_logo_1787910527506.jpg';
+import exfinLogo from '../../assets/images/exfin-handshake-logo.svg';
 
 type Device = {
   uid: string; employeeCode?: string; employeeName?: string; computerName?: string;
@@ -257,6 +257,7 @@ export const DesktopMonitoringTab: React.FC = () => {
   const idleSamples = events.filter(e => e.state === 'idle').length;
   const deduplicatedSessions = useMemo(() => mergedSessionRows(sessions), [sessions]);
   const filteredSessionRows = deduplicatedSessions.filter(({ session }) =>
+    sessionRange(session) !== null &&
     matchesText(`${employeeNameFor(session.uid, session.employeeName, session.computerName)} ${session.employeeCode || ''} ${session.computerName || ''}`, sessionSearch) &&
     (sessionLocation === 'all' || session.location === sessionLocation) &&
     matchesDateRange(session.startAt, sessionFrom, sessionTo));
