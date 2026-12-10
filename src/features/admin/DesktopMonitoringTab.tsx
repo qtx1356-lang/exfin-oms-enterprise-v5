@@ -355,7 +355,8 @@ export const DesktopMonitoringTab: React.FC = () => {
 
       <Card className="overflow-hidden bg-[#250F4C] border border-purple-500/20">
         <div className="border-b border-purple-400/15 p-4 text-white font-semibold">Work hours by employee</div>
-        <p className="px-4 pb-3 text-xs text-purple-200/60">Each session is counted continuously from confirmed startup location until Windows shutdown or the last reliable heartbeat after an unexpected power loss. Idle time is included.</p>
+        <p className="px-4 pb-3 text-xs text-purple-200/60">Only sessions with a verified Windows boot timestamp are included. Older records without that boundary are excluded from totals because their hours may include overnight or pre-restart time. Idle time is included.</p>
+        <div className="flex flex-wrap gap-2 border-b border-purple-400/10 p-3"><FilterInput value={hoursSearch} onChange={setHoursSearch} placeholder="Filter employee / computer" /></div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Office hours</th><th className="p-3">Work From Home</th><th className="p-3">Total work hours</th><th className="p-3">Sessions</th></tr></thead>
