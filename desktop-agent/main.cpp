@@ -24,7 +24,7 @@
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
 #ifndef EXFIN_AGENT_VERSION
-#define EXFIN_AGENT_VERSION L"0.2.2"
+#define EXFIN_AGENT_VERSION L"0.2.3"
 #endif
 static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
@@ -154,7 +154,7 @@ static bool downloadHttpsFile(const std::wstring& url,const std::wstring& destin
     std::wstring host(parts.lpszHostName,parts.dwHostNameLength);
     std::wstring path(parts.lpszUrlPath,parts.dwUrlPathLength);
     if(parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo,parts.dwExtraInfoLength);
-    HINTERNET session=WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.2.0",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+    HINTERNET session=WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.2.3",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
     if(!session) return false;
     WinHttpSetTimeouts(session,5000,5000,15000,30000);
     HINTERNET connect=WinHttpConnect(session,host.c_str(),parts.nPort,0);
@@ -234,7 +234,7 @@ static std::wstring loadRefreshToken() {
 struct HttpResult { DWORD status = 0; std::string body; };
 static HttpResult https(const wchar_t* host, const std::wstring& path, const wchar_t* method, const std::string& body, const std::wstring& bearer = {}, const wchar_t* contentType = L"application/json") {
     HttpResult result;
-    HINTERNET session = WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET session = WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.2.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return result;
     WinHttpSetTimeouts(session, 5000, 5000, 8000, 8000);
     HINTERNET connect = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -367,9 +367,11 @@ static std::string getRegistrationStatus() {
     return status;
 }
 static void checkApproval() {
-    if(g_uid.empty() || g_idToken.empty()) return;
-    if(GetTickCount()-g_lastRefreshTick>45*60*1000 && !refreshIdToken()) {
-        setStatus(L"Connection unavailable. The program will retry automatically."); return;
+    if(g_uid.empty()) return;
+    if(g_idToken.empty() || GetTickCount()-g_lastRefreshTick>45*60*1000) {
+      if(!refreshIdToken()) {
+        setStatus(L"Cannot reconnect to the approved computer registration yet. Retrying automatically."); return;
+      }
     }
     std::string status=getRegistrationStatus();
     if(!status.empty()) { ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_register,SW_HIDE); }
@@ -591,7 +593,7 @@ static void clearConsentAndStartup() {
 static void setStatus(const std::wstring& s) { if (g_status) SetWindowTextW(g_status, s.c_str()); }
 static void sampleAndUpload() {
     if (!g_monitoring) return;
-    if ((g_idToken.empty() || GetTickCount() - g_lastRefreshTick > 45 * 60 * 1000) && !refreshIdToken()) { g_monitoring = false; setStatus(L"Connection unavailable. Monitoring is paused until it reconnects."); return; }
+    if ((g_idToken.empty() || GetTickCount() - g_lastRefreshTick > 45 * 60 * 1000) && !refreshIdToken()) { setStatus(L"Connection unavailable. Monitoring is temporarily paused; automatic retry remains active."); return; }
     DWORD idle = idleSeconds(); bool isIdle = idle >= IDLE_THRESHOLD_SECONDS;
     std::string process = isIdle ? "" : foregroundProcess();
     std::string sampled = isoNow(), uid = narrow(g_uid), code = narrow(g_employeeCode);
@@ -687,10 +689,23 @@ static void closeSession(const char* reason) {
     g_sessionStartTicks=0; g_lastHeartbeatTicks=0; g_lastHeartbeat.clear();
 }
 static void showWorkLocationPrompt() {
-    if(!g_approved || !consentAccepted()) return;
+    if(!g_approved || !consentAccepted() || g_monitoring || !g_sessionId.empty()) return;
+    // The window may have been hidden by the Close window button while the
+    // approval timer continued running. Restore the parent before showing
+    // child location controls so the required choice is always visible.
+    ShowWindow(g_window, SW_RESTORE);
+    ShowWindow(g_window, SW_SHOW);
     ShowWindow(g_name,SW_HIDE); ShowWindow(g_mobile,SW_HIDE); ShowWindow(g_notice,SW_HIDE); ShowWindow(g_register,SW_HIDE);
     ShowWindow(g_locationTitle,SW_SHOW); ShowWindow(g_office,SW_SHOW); ShowWindow(g_wfh,SW_SHOW); ShowWindow(g_startSession,SW_SHOW);
-    setStatus(L"Select your work location for this Windows session.");
+    SendMessageW(g_office, BM_SETCHECK, BST_UNCHECKED, 0);
+    SendMessageW(g_wfh, BM_SETCHECK, BST_UNCHECKED, 0);
+    std::wstring title=L"EXFIN OMS Windows Monitor";
+    if(!g_employeeName.empty()) title+=L" — "+g_employeeName;
+    SetWindowTextW(g_window,title.c_str());
+    SetWindowTextW(g_locationTitle,(L"Welcome "+g_employeeName+L". Select work location for this session:").c_str());
+    setStatus(L"Select Office or Work From Home, then confirm to start monitoring.");
+    BringWindowToTop(g_window);
+    SetForegroundWindow(g_window);
 }
 static void startMonitoring(const std::wstring& location) {
     if (!g_approved || g_uid.empty() || g_idToken.empty()) { setStatus(L"Waiting for Admin approval. Monitoring has not started."); return; }
@@ -793,12 +808,16 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
     ShowWindow(w,SW_SHOW); UpdateWindow(w);
     registerStartup(); // Show the registration/monitoring window at each Windows user sign-in.
     checkForAgentUpdate();
-    if(!g_refreshToken.empty() && refreshIdToken()) {
-        if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
+    if(consentAccepted()) SendMessageW(g_notice,BM_SETCHECK,BST_CHECKED,0);
+    if(!g_uid.empty() && !g_refreshToken.empty() && refreshIdToken()) {
         checkApproval();
         g_approvalKnownAtStartup=g_approved;
-        SetTimer(w,APPROVAL_TIMER,30000,nullptr);
+    } else if(!g_uid.empty()) {
+        setStatus(L"Connecting to the approved computer registration. Retrying automatically...");
     }
+    // Always retry approval/authentication checks, including after a temporary
+    // network outage during Windows startup.
+    SetTimer(w,APPROVAL_TIMER,15000,nullptr);
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     return 0;
 }
