@@ -1,0 +1,29 @@
+name: Windows Desktop Build
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/windows-desktop-monitoring]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/windows-desktop-build.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package.json
+      - run: npm install
+      - run: npm run build
+      - run: npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exfin-oms-windows-installer
+          path: desktop/release/*.exe
+          if-no-files-found: error
