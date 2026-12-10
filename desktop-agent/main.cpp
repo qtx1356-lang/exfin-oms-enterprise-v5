@@ -815,6 +815,13 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w,m,wp,lp);
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
+    // Prevent Windows startup and a manual launch from running two agents
+    // for the same interactive Windows session and creating duplicate work sessions.
+    HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\EXFINOMSDesktopAgent");
+    if (!instanceMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (instanceMutex) CloseHandle(instanceMutex);
+        return 0;
+    }
     g_dataDir=appFolder(); g_uid=loadUid(); g_refreshToken=loadRefreshToken();
     ULONGLONG nowTicks=currentFileTimeTicks();
     g_windowsBootTicks=nowTicks-static_cast<ULONGLONG>(GetTickCount64())*10000ULL;
