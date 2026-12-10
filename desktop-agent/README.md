@@ -12,6 +12,9 @@ A small native Win32 C++ program for company-provided Windows computers. It is s
 - After confirmation, the agent starts monitoring and automatically minimizes to the Windows system tray. Double-click its tray icon to reopen the status window. Closing/minimizing the window does not stop monitoring.
 - There is no employee-facing Stop monitoring button. Monitoring continues until Windows shuts down; the agent starts again at the next Windows sign-in.
 
+
+- Version 0.2.7 checks GitHub Releases at agent startup and offers the signed-hash-verified update when a newer release is available.
+
 ## Monitoring behavior
 - Work hours are recorded as continuous startup-to-shutdown sessions. The employee's confirmed location (Office or Work From Home) is attached to the session. Idle time is included; the 5-minute idle state is a separate activity signal and does not reduce work-hour totals.
 - Each session is updated with a heartbeat every 60 seconds and closed at normal Windows shutdown. If Windows loses power or is forcibly stopped, the next startup closes the prior session at its last reliable heartbeat.
