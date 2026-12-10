@@ -29,6 +29,65 @@ const formatTime = (value: any) => {
   return date ? date.toLocaleString() : '—';
 };
 
+type SessionRange = { start: number; end: number };
+const sessionRange = (session: WorkSession): SessionRange | null => {
+  const start = asDate(session.startAt);
+  if (!start) return null;
+  const end = asDate(session.endAt) || asDate(session.lastHeartbeatAt) ||
+    (Number(session.durationSeconds || 0) > 0
+      ? new Date(start.getTime() + Number(session.durationSeconds) * 1000)
+      : null);
+  if (!end || end.getTime() <= start.getTime()) return null;
+  return { start: start.getTime(), end: end.getTime() };
+};
+const mergeSessionRanges = (ranges: SessionRange[]) => {
+  const sorted = ranges.filter(r => r.end > r.start).sort((a, b) => a.start - b.start);
+  const merged: SessionRange[] = [];
+  sorted.forEach(range => {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  });
+  return merged;
+};
+const mergedSessionDuration = (items: WorkSession[]) =>
+  mergeSessionRanges(items.map(sessionRange).filter((r): r is SessionRange => !!r))
+    .reduce((sum, range) => sum + Math.floor((range.end - range.start) / 1000), 0);
+const mergedSessionRows = (items: WorkSession[]) => {
+  const groups = new Map<string, WorkSession[]>();
+  items.forEach(item => {
+    const key = [item.uid, item.computerName || '', item.location || ''].join('|');
+    groups.set(key, [...(groups.get(key) || []), item]);
+  });
+  return Array.from(groups.entries()).flatMap(([key, group]) => {
+    const entries = group.map(session => ({ session, range: sessionRange(session) }))
+      .filter((entry): entry is { session: WorkSession; range: SessionRange } => !!entry.range)
+      .sort((a, b) => a.range.start - b.range.start);
+    const merged: Array<{ first: WorkSession; start: number; end: number; statuses: string[] }> = [];
+    entries.forEach(({ session, range }) => {
+      const last = merged[merged.length - 1];
+      if (last && range.start <= last.end) {
+        last.end = Math.max(last.end, range.end);
+        last.statuses.push(session.status || '');
+      } else {
+        merged.push({ first: session, start: range.start, end: range.end, statuses: [session.status || ''] });
+      }
+    });
+    return merged.map((entry, index) => ({
+      key: key + '|' + entry.start + '|' + index,
+      session: {
+        ...entry.first,
+        startAt: new Date(entry.start),
+        endAt: new Date(entry.end),
+        lastHeartbeatAt: new Date(entry.end),
+        durationSeconds: Math.floor((entry.end - entry.start) / 1000),
+        status: entry.statuses.includes('active') ? 'active' :
+          (entry.statuses.includes('interrupted') ? 'interrupted' : entry.first.status)
+      } as WorkSession
+    }));
+  }).sort((a, b) => (asDate(b.session.startAt)?.getTime() || 0) - (asDate(a.session.startAt)?.getTime() || 0));
+};
+
 export const DesktopMonitoringTab: React.FC = () => {
   const [devices, setDevices] = useState<Device[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -146,24 +205,23 @@ export const DesktopMonitoringTab: React.FC = () => {
   const pendingRegistrations = registrations.filter(r => (r.status || '').toLowerCase() === 'pending');
   const activeSamples = events.filter(e => e.state === 'active').length;
   const idleSamples = events.filter(e => e.state === 'idle').length;
+  const deduplicatedSessions = useMemo(() => mergedSessionRows(sessions), [sessions]);
   const employeeSessionTotals = useMemo(() => {
-    const totals = new Map<string, { uid: string; employeeCode: string; employeeName: string; computerName: string; office: number; wfh: number; total: number }>();
-    sessions.forEach(session => {
-      const key = session.uid;
-      const row = totals.get(key) || {
-        uid: key, employeeCode: session.employeeCode || key,
-        employeeName: employeeNameFor(key, session.employeeName, session.computerName),
-        computerName: session.computerName || '', office: 0, wfh: 0, total: 0
+    const byEmployee = new Map<string, WorkSession[]>();
+    sessions.forEach(session => byEmployee.set(session.uid, [...(byEmployee.get(session.uid) || []), session]));
+    return Array.from(byEmployee.entries()).map(([uid, items]) => {
+      const first = items[0];
+      return {
+        uid,
+        employeeCode: first.employeeCode || uid,
+        employeeName: employeeNameFor(uid, first.employeeName, first.computerName),
+        computerName: first.computerName || '',
+        office: mergedSessionDuration(items.filter(item => item.location === 'office')),
+        wfh: mergedSessionDuration(items.filter(item => item.location === 'work_from_home')),
+        total: mergedSessionDuration(items),
+        sessionCount: mergeSessionRanges(items.map(sessionRange).filter((r): r is SessionRange => !!r)).length
       };
-      const seconds = Math.max(0, Number(session.durationSeconds || 0));
-      row.employeeName = employeeNameFor(key, row.employeeName, session.computerName || row.computerName);
-      if (session.computerName) row.computerName = session.computerName;
-      if (session.location === 'office') row.office += seconds;
-      if (session.location === 'work_from_home') row.wfh += seconds;
-      row.total += seconds;
-      totals.set(key, row);
-    });
-    return Array.from(totals.values()).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
+    }).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
   }, [sessions, employeeNamesByUid]);
   const formatDuration = (seconds: number) => {
     const totalMinutes = Math.floor(Math.max(0, seconds) / 60);
@@ -177,12 +235,12 @@ export const DesktopMonitoringTab: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-white">EXFIN Windows Monitor</h2>
-          <p className="text-sm text-purple-200/70">Employee registration approvals, device health and startup-to-shutdown work session reports.</p><p className="mt-1 text-xs text-amber-200/80">Windows Monitor v0.2.4 is published as a portable executable for a controlled pilot. It is not an installer; Firebase setup and one-PC testing are still required before rollout.</p>
+          <p className="text-sm text-purple-200/70">Employee registration approvals, device health and startup-to-shutdown work session reports.</p><p className="mt-1 text-xs text-amber-200/80">Windows Monitor v0.2.5 is published as a portable executable for a controlled pilot. It is not an installer; Firebase setup and one-PC testing are still required before rollout.</p>
         </div>
-        <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/releases/tag/windows-agent-v0.2.4"
+        <a href="https://github.com/qtx1356-lang/exfin-oms-enterprise-v5/releases/tag/windows-agent-v0.2.5"
           target="_blank" rel="noreferrer"
           className="inline-flex items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-4 py-2 text-sm font-semibold text-cyan-200 hover:bg-cyan-500/20">
-          <Download size={16}/> Download Windows Monitor v0.2.4
+          <Download size={16}/> Download Windows Monitor v0.2.5
         </a>
       </div>
 
@@ -235,7 +293,7 @@ export const DesktopMonitoringTab: React.FC = () => {
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Office hours</th><th className="p-3">Work From Home</th><th className="p-3">Total work hours</th><th className="p-3">Sessions</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
               {employeeSessionTotals.map(row => {
-                const count = sessions.filter(s => s.uid === row.uid).length;
+                const count = row.sessionCount;
                 return <tr key={row.uid}>
                   <td className="p-3"><div className="font-semibold">{employeeNameFor(row.uid, row.employeeName, row.computerName)}</div><div className="text-xs text-purple-200/60">{row.employeeCode} · {row.computerName || 'Computer name unavailable'}</div></td>
                   <td className="p-3">{formatDuration(row.office)}</td><td className="p-3">{formatDuration(row.wfh)}</td>
@@ -253,7 +311,7 @@ export const DesktopMonitoringTab: React.FC = () => {
           <table className="w-full min-w-[900px] text-left text-sm">
             <thead className="bg-black/15 text-xs uppercase text-purple-200/60"><tr><th className="p-3">Employee</th><th className="p-3">Location</th><th className="p-3">Started</th><th className="p-3">Ended / Last heartbeat</th><th className="p-3">Duration</th><th className="p-3">Status</th></tr></thead>
             <tbody className="divide-y divide-purple-400/10 text-purple-50">
-              {sessions.slice(0, 100).map((session, i) => <tr key={`${session.uid}-${formatTime(session.startAt)}-${i}`}>
+              {deduplicatedSessions.slice(0, 100).map(({ session, key }) => <tr key={key}>
                 <td className="p-3"><div className="font-semibold">{employeeNameFor(session.uid, session.employeeName || session.employeeCode, session.computerName)}</div><div className="text-xs text-purple-200/60">{session.employeeCode || session.uid} · {session.computerName || 'Computer name unavailable'}</div></td>
                 <td className="p-3">{session.location === 'office' ? 'Office' : session.location === 'work_from_home' ? 'Work From Home' : '—'}</td>
                 <td className="p-3 whitespace-nowrap">{formatTime(session.startAt)}</td>
