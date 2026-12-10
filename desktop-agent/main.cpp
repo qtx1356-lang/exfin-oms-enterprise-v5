@@ -657,6 +657,7 @@ static std::string sessionJson(const char* status, const std::string& heartbeat,
     json += "\"location\":{\"stringValue\":\""+jsonEscape(narrow(g_workLocation))+"\"},";
     json += std::string("\"status\":{\"stringValue\":\"")+status+"\"},";
     json += "\"startAt\":{\"timestampValue\":\""+g_sessionStart+"\"},";
+    if(!g_windowsBootIso.empty()) json += "\"bootAt\":{\"timestampValue\":\""+g_windowsBootIso+"\"},";
     json += "\"lastHeartbeatAt\":{\"timestampValue\":\""+heartbeat+"\"},";
     json += "\"durationSeconds\":{\"integerValue\":\""+std::to_string(durationSeconds)+"\"}";
     if(!endAt.empty()) json += ",\"endAt\":{\"timestampValue\":\""+endAt+"\"}";
