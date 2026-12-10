@@ -1,0 +1,19 @@
+name: Cancel unintended Android release builds
+on:
+  push:
+    paths:
+      - 'CANCEL_UNINTENDED_ANDROID_BUILDS.trigger'
+permissions:
+  actions: write
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel queued or running Android release builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100" --jq '.workflow_runs[] | select(.name == "Android APK Build & Release" and (.status == "queued" or .status == "in_progress")) | .id' | while read run_id; do
+            echo "Cancelling unintended Android run $run_id"
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
+          done
