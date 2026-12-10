@@ -24,7 +24,7 @@
 static const wchar_t* API_KEY = L"AIzaSyCHsJlbsTdaDw3xOTfM5usiS6GMVL-udxM";
 static const wchar_t* PROJECT = L"exfin-oms-production";
 #ifndef EXFIN_AGENT_VERSION
-#define EXFIN_AGENT_VERSION L"0.2.3"
+#define EXFIN_AGENT_VERSION L"0.2.6"
 #endif
 static const wchar_t* AGENT_VERSION = EXFIN_AGENT_VERSION;
 static const UINT_PTR SAMPLE_TIMER = 1001;
@@ -155,7 +155,7 @@ static bool downloadHttpsFile(const std::wstring& url,const std::wstring& destin
     std::wstring host(parts.lpszHostName,parts.dwHostNameLength);
     std::wstring path(parts.lpszUrlPath,parts.dwUrlPathLength);
     if(parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo,parts.dwExtraInfoLength);
-    HINTERNET session=WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.2.3",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+    HINTERNET session=WinHttpOpen(L"EXFIN-OMS-Windows-Agent/" EXFIN_AGENT_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
     if(!session) return false;
     WinHttpSetTimeouts(session,5000,5000,15000,30000);
     HINTERNET connect=WinHttpConnect(session,host.c_str(),parts.nPort,0);
@@ -235,7 +235,7 @@ static std::wstring loadRefreshToken() {
 struct HttpResult { DWORD status = 0; std::string body; };
 static HttpResult https(const wchar_t* host, const std::wstring& path, const wchar_t* method, const std::string& body, const std::wstring& bearer = {}, const wchar_t* contentType = L"application/json") {
     HttpResult result;
-    HINTERNET session = WinHttpOpen(L"EXFIN-OMS-Windows-Agent/0.2.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET session = WinHttpOpen(L"EXFIN-OMS-Windows-Agent/" EXFIN_AGENT_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return result;
     WinHttpSetTimeouts(session, 5000, 5000, 8000, 8000);
     HINTERNET connect = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -304,9 +304,17 @@ static void checkForAgentUpdate() {
     std::wstring script=appFolder()+L"\\apply-update.cmd";
     std::wofstream out(script,std::ios::binary|std::ios::trunc);
     if(!out) return;
-    out<<L"@echo off\r\n"<<L"ping 127.0.0.1 -n 4 > nul\r\n"
-       <<L"copy /Y \""<<downloaded<<L"\" \""<<current<<L"\" > nul\r\n"
-       <<L"if errorlevel 1 exit /b 1\r\nstart \"\" \""<<current<<L"\"\r\n";
+    out<<L"@echo off\r\n"
+       <<L"setlocal\r\n"
+       <<L"for /L %%i in (1,1,30) do (\r\n"
+       <<L"  copy /Y \""<<downloaded<<L"\" \""<<current<<L"\" > nul 2>&1 && goto updated\r\n"
+       <<L"  timeout /t 1 /nobreak > nul\r\n"
+       <<L")\r\n"
+       <<L"echo Update failed. The previous version was not replaced. > \""<<appFolder()<<L"\\update-failed.txt\"\r\n"
+       <<L"exit /b 1\r\n"
+       <<L":updated\r\n"
+       <<L"del /Q \""<<downloaded<<L"\" > nul 2>&1\r\n"
+       <<L"start \"\" \""<<current<<L"\"\r\n";
     out.close();
     std::wstring command=L"/c \"\""+script+L"\"\"";
     STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
@@ -815,7 +823,33 @@ static LRESULT CALLBACK wndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_DESTROY) { closeSession("stopped"); KillTimer(w,SAMPLE_TIMER); KillTimer(w,APPROVAL_TIMER); PostQuitMessage(0); return 0; }
     return DefWindowProcW(w,m,wp,lp);
 }
+static bool launchFromManagedInstallFolder() {
+    // Keep the program in a user-writable location so future updates need no installer or elevation.
+    wchar_t current[MAX_PATH]{};
+    DWORD length=GetModuleFileNameW(nullptr,current,MAX_PATH);
+    if(!length || length>=MAX_PATH) return false;
+    std::wstring managed=appFolder()+L"\\EXFINOMS.exe";
+    if(_wcsicmp(current,managed.c_str())==0) return false;
+    if(!CopyFileW(current,managed.c_str(),FALSE)) {
+        // If a managed copy already exists (for example, it is currently running),
+        // prefer that copy; it can safely update itself after its next startup.
+        if(GetFileAttributesW(managed.c_str())==INVALID_FILE_ATTRIBUTES) {
+            MessageBoxW(nullptr,L"EXFIN OMS could not prepare its automatic-update folder. Please check write access to your Windows user profile.",L"EXFIN OMS Windows Monitor",MB_ICONWARNING|MB_OK);
+            return false;
+        }
+    }
+    std::wstring command=L"\""+managed+L"\"";
+    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+    std::wstring workingDirectory=appFolder();
+    if(!CreateProcessW(managed.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,workingDirectory.c_str(),&si,&pi)) {
+        MessageBoxW(nullptr,L"EXFIN OMS copied its program file but could not start the managed copy. Please run it again.",L"EXFIN OMS Windows Monitor",MB_ICONWARNING|MB_OK);
+        return false;
+    }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return true;
+}
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show) {
+    if(launchFromManagedInstallFolder()) return 0;
     // Prevent Windows startup and a manual launch from running two agents
     // for the same interactive Windows session and creating duplicate work sessions.
     HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\EXFINOMSDesktopAgent");
