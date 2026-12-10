@@ -39,3 +39,5 @@ jobs:
           name: exfin-oms-windows-monitor-x64-v0.2.3
           path: build-agent/Release/EXFINOMS.exe
           if-no-files-found: error
+
+# Release workflow retained for the v0.2.3 Windows-only release.
