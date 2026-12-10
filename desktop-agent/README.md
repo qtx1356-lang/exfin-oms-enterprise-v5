@@ -1,5 +1,7 @@
 # EXFIN OMS Windows Monitoring Agent
 
+Current Windows agent release: **v0.2.7**.
+
 A small native Win32 C++ program for company-provided Windows computers. It is separate from the Android app and browser attendance portal.
 
 ## Employee experience
